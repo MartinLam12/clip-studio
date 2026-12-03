@@ -1,28 +1,18 @@
-"""W1-F1: scripts/make_fixtures.sh produces the fixtures it documents in fixtures.json."""
+"""W1-F1: scripts/make_fixtures.sh produces the fixtures it documents in fixtures.json.
+
+The session-scoped ``fixtures`` fixture (conftest.py) runs the script once.
+"""
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-REPO = Path(__file__).resolve().parents[3]
-SCRIPT = REPO / "scripts" / "make_fixtures.sh"
+from tests.integration.conftest import HAVE_FFMPEG
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-    reason="ffmpeg/ffprobe not installed",
-)
-
-
-@pytest.fixture(scope="module")
-def fixtures(tmp_path_factory) -> tuple[Path, dict]:
-    out = tmp_path_factory.mktemp("fixtures")
-    res = subprocess.run(["bash", str(SCRIPT), str(out)], timeout=600, capture_output=True, text=True)
-    assert res.returncode == 0, res.stderr
-    return out, json.loads((out / "fixtures.json").read_text())
+pytestmark = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg/ffprobe not installed")
 
 
 def probe(path: Path) -> dict:
