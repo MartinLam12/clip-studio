@@ -12,3 +12,4 @@ data/
 tmp/
 *.db
 .env
+logs/
