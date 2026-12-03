@@ -87,7 +87,7 @@ A lock file guarantees only one worker runs. No Huey and no `queue.db`: the jobs
 3. **Rank.** Find events, deduplicate, keep up to 20 candidates above threshold. Zero is a valid result.
 4. **Transcribe windows.** ASR on ±60 s around each candidate only.
 5. **Refine and select.** Snap edges to word or activity boundaries, optional LLM rerank and hook text, deduplicate again, freeze up to 12.
-6. **Fetch video.** Default: full source download. Experiment: download only the selected sections (see below).
+6. **Fetch video.** Default: download only the selected sections, padded by 5 s (see below). Fallback: full source download.
 7. **Layout.** Saved streamer profile, else face check on sampled frames, else blurred safe fit.
 8. **Package, render, export.** ClipSpec revision 1, final render, validation, export, gallery entry. Each clip publishes as soon as it is ready.
 
@@ -101,6 +101,9 @@ yt-dlp can download parts of a VOD with `--download-sections "*START-END"`. If i
 - Store each section's `offset_ms` so every ClipSpec time stays on the canonical VOD timeline.
 - An edit that extends past the padded section triggers a re-fetch of the wider range.
 - Gate: on three real VODs, section start times land within one frame of the expected offset after probing. If not, keep full download.
+- **Result (2026-12-03): gate passed on 3 VODs (6 sections, all within 1 ms).** Measured with `scripts/experiments/section_download.py` on Twitch VODs 2947333708, 2946439768 and 2944697080, sections at 1:00:00 and 2:00:00, by cross-correlating each section's audio with the full `Audio_Only` rendition. A 70 s 1080p60 section downloads in 10–14 s (51–64 MiB); a full `Audio_Only` download ran at \~60–250× real time.
+- **Ingest default is now `Audio_Only` + video sections with 5 s padding.** Full download stays as the fallback.
+- Section files keep VOD-relative timestamps: VOD time = `offset_ms` + file pts, where `offset_ms` is the requested section start. Content begins at the next keyframe at or after the requested start (0–1.5 s seen), which the 5 s padding covers.
 
 ## Component contracts
 
@@ -251,6 +254,7 @@ ClipSpec is the only input the renderer reads: packaging writes revision 1, each
 - **Determinism.** The same inputs give the same spec and timeline, ignoring generated IDs and timestamps. Bit-identical video across encoder versions is not promised.
 - **Clip length** (1–90 s) is checked in 30 fps frames after rounding, not raw ms.
 - **Fixed integer fields** (`schema_version`, output width/height/fps/LUFS) accept only an exact integer; `true` and `1.0` are rejected.
+- **Seeking.** The renderer seeks by timestamp (VOD time = `source.offset_ms` + file pts), never by first frame: section files start 0–1.5 s after the requested start (next keyframe at or after it).
 - **Errors** point at the exact field; cross-field errors point at the list and name the item in the message.
 
 ### Limits
@@ -694,7 +698,7 @@ These defaults unblock the build; none is evidence that it beats the alternative
 | Deployment | Single-user, loopback; Next.js + FastAPI + one worker + SQLite | More users, or measured need for parallel work |
 | Queue | Jobs table polled by one worker; no Huey | Throughput needs concurrency |
 | Inputs | Local files and Twitch | Core flow is stable and another source is authorized |
-| Ingest | Audio + chat first; full video download by default | Section download passes its Week 1 gate |
+| Ingest | Audio + chat first (`Audio_Only`); video as selected sections with 5 s padding (gate passed 2026-12-03 on 3 VODs); full download as fallback | A section fails probing or lands more than one frame off |
 | ASR | One backend chosen after a hardware test (WhisperX on a compatible NVIDIA GPU; otherwise a local alternative or opted-in hosted ASR) | Word timing, speed or cost falls short |
 | LLM | Off by default; one provider, strict schema, cached | Heuristic precision@12 is below 40% |
 | Renderer | FFmpeg + ASS; up to 3 layers, 2 overlays | An effect cannot be done this way |
