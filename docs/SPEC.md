@@ -101,7 +101,7 @@ yt-dlp can download parts of a VOD with `--download-sections "*START-END"`. If i
 - Store each section's `offset_ms` so every ClipSpec time stays on the canonical VOD timeline.
 - An edit that extends past the padded section triggers a re-fetch of the wider range.
 - Gate: on three real VODs, section start times land within one frame of the expected offset after probing. If not, keep full download.
-- **Result (2026-12-03): gate passed on 3 VODs (6 sections, all within 1 ms).** Measured with `scripts/experiments/section_download.py` on Twitch VODs 2947333708, 2946439768 and 2944697080, sections at 1:00:00 and 2:00:00, by cross-correlating each section's audio with the full `Audio_Only` rendition. A 70 s 1080p60 section downloads in 10–14 s (51–64 MiB); a full `Audio_Only` download ran at \~60–250× real time.
+- **Result (2026-12-03): gate passed on 3 VODs (6 sections, all within 1 ms).** Measured with `scripts/experiments/section_download.py` on Twitch VODs 2947333708, 2946439768 and 2944697080, sections at 1:00:00 and 2:00:00, by cross-correlating each section's audio with the full `Audio_Only` rendition. A 70 s 1080p60 section downloads in 10–14 s (51–64 MiB); a full `Audio_Only` download ran at \~180–250× real time.
 - **Ingest default is now `Audio_Only` + video sections with 5 s padding.** Full download stays as the fallback.
 - Section files keep VOD-relative timestamps: VOD time = `offset_ms` + file pts, where `offset_ms` is the requested section start. Content begins at the next keyframe at or after the requested start (0–1.5 s seen), which the 5 s padding covers.
 

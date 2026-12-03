@@ -8,11 +8,11 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 ## Week 1 · Render core
 
 - [ ] W1-F1 Fixture script `scripts/make_fixtures.sh`: colour bars with quadrant markers (10 s), flash + beep (15 s), silent video (30 s), facecam overlay with a mid-clip layout change (60 s). Generated only, nothing committed under data/. Spec: "Test plan > Fixtures".
-- [ ] W1-R1 Renderer: build the ffmpeg filter graph from a validated ClipSpec for stacked-facecam, talking-head and safe-fit-blur, with 60 to 30 fps conversion. Tests T06, T07. Run the verify-render skill. Spec: "Layout and visual style", "ClipSpec v1". Seek by timestamp; section files start 0–1.5 s late (0–1.5 s seen; next keyframe at or after the requested start).
+- [ ] W1-R1 Renderer: build the ffmpeg filter graph from a validated ClipSpec for stacked-facecam, talking-head and safe-fit-blur, with 60 to 30 fps conversion. Tests T06, T07. Run the verify-render skill. Spec: "Layout and visual style", "ClipSpec v1". Seek by timestamp; section files start 0–1.5 s late (next keyframe).
 - [ ] W1-R2 Captions and hook overlay via ASS, same compiler for both. Tests T08, T09. Run the verify-render skill. Spec: "Layout and visual style > Captions / Hook line".
 - [ ] W1-J1 Database and worker: SQLModel tables from the data model, Alembic migration, jobs claim query, worker loop with lock file, heartbeat, process groups. Tests T10, T11, T12, and finish T03's "no job created" check. Spec: "Data model", "Jobs, storage and caching".
 - [ ] W1-E1 Export: validation, outbox, manifest, atomic publish. Test T13. Spec: "Jobs, storage and caching > Atomic files".
-- [x] W1-X1 Section download experiment, as described in docs/SPEC.md "Architecture > Section download experiment". VOD: https://www.twitch.tv/videos/2948245361 . Download only the Audio_Only format and two 70 s sections (1:00:00 and 2:00:00); measure each section's true offset by audio cross-correlation. Write results to docs/PROGRESS.md. No app code changes.
+- [x] W1-X1 Section download experiment, as described in docs/SPEC.md "Architecture > Section download experiment". VODs (finished): https://www.twitch.tv/videos/2947333708 , https://www.twitch.tv/videos/2946439768 , https://www.twitch.tv/videos/2944697080 . Script: `scripts/experiments/section_download.py`. Download only the Audio_Only format and two 70 s sections (1:00:00 and 2:00:00); measure each section's true offset by audio cross-correlation. Write results to docs/PROGRESS.md. No app code changes.
 - [ ] W1-G Week 1 gate: render one clip per preset from fixtures through the worker (not direct calls), export them, run verify-render. Write the result to docs/PROGRESS.md.
 
 ## Week 2 · Manual pipeline
