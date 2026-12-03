@@ -138,7 +138,7 @@ Every preset fills the full 1080×1920 frame: no bare letterbox bars. Both FFmpe
 | `talking-head` | One face crop, full frame | `cover` | 1–3 words, y ≈ 0.70 | Top, y ≈ 0.10 | Just Chatting segments; stable single face |
 | `safe-fit-blur` | Sharp 1080×608 strip centred on a blurred copy | `contain` over `cover` + blur | Below the strip, y ≈ 0.70 | Above the strip, y ≈ 0.25 | Unknown or changing layout |
 
-Cover math for the stacked gameplay slot: 1080×1190 has aspect 0.907, so from a 1920×1080 source the crop is 980×1080 (`w = 0.51`, centred at `x = 0.245`). A \~400 px-wide facecam is upscaled about 2.7× and will look soft; that is a source limit, not a bug.
+Cover math for the stacked gameplay slot: 1080×1190 has aspect 0.907, so from a 1920×1080 source the crop is 980×1080 (`w = 0.51`, left edge at `x = 0.245`, centred horizontally). A \~400 px-wide facecam is upscaled about 2.7× and will look soft; that is a source limit, not a bug.
 
 ### Tested filter graphs
 
