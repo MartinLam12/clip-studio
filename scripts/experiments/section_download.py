@@ -13,7 +13,7 @@ within one output frame (33.3 ms at 30 fps) of the offset we would store.
 Run from the repo root:
     uv run --project backend python scripts/experiments/section_download.py
 Results print as a table and are saved to
-data/tmp/experiments/section_download/results.json.
+data/tmp/experiments/section_download/<vod_id>/results.json.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
-OUT = REPO / "data" / "tmp" / "experiments" / "section_download"
+OUT_ROOT = REPO / "data" / "tmp" / "experiments" / "section_download"  # one subfolder per VOD
 DEFAULT_URL = "https://www.twitch.tv/videos/2948245361"
 DEFAULT_SECTIONS = ["1:00:00-1:01:10", "2:00:00-2:01:10"]
 RATE = 16_000
@@ -107,6 +107,14 @@ def best_lag(ref: np.ndarray, tmpl: np.ndarray) -> tuple[int, float, float]:
     return lag, float(ncc[lag]), float(masked.max())
 
 
+def vod_id(url: str) -> str:
+    """Folder name for a VOD: the trailing digits of /videos/<id>."""
+    tail = url.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+    if not tail.isdigit():
+        sys.exit(f"cannot find a VOD id in {url!r}")
+    return tail
+
+
 def check_finished(url: str) -> float:
     """Return the VOD duration in seconds; exit if the stream is still live.
 
@@ -124,11 +132,11 @@ def check_finished(url: str) -> float:
     return float(duration)
 
 
-def measure_section(url: str, fmt: str, section: str, full_audio: Path, idx: int) -> dict:
+def measure_section(url: str, fmt: str, section: str, full_audio: Path, idx: int, out: Path) -> dict:
     start_s = hms_to_s(section.split("-")[0])
     t0 = time.monotonic()
     path = ytdlp("-f", fmt, "--download-sections", f"*{section}",
-                 "-o", str(OUT / f"section_{idx}_{section.replace(':', '')}.%(ext)s"), url)
+                 "-o", str(out / f"section_{idx}_{section.replace(':', '')}.%(ext)s"), url)
     elapsed = time.monotonic() - t0
     probe = ffprobe(path)
     audio_stream = next(s for s in probe["streams"] if s["codec_type"] == "audio")
@@ -169,10 +177,11 @@ def main() -> int:
     args = ap.parse_args()
 
     duration_s = check_finished(args.url)
-    OUT.mkdir(parents=True, exist_ok=True)
+    out = OUT_ROOT / vod_id(args.url)
+    out.mkdir(parents=True, exist_ok=True)
     results: dict = {"url": args.url, "format": args.format, "vod_duration_s": duration_s, "sections": []}
 
-    existing = sorted(OUT.glob("audio_full.*"))
+    existing = sorted(out.glob("audio_full.*"))
     if args.reuse_audio and existing:
         full_audio = existing[0]
         results["audio"] = {"file": str(full_audio.relative_to(REPO)), "download_s": None,
@@ -184,7 +193,7 @@ def main() -> int:
         # that case.) Sections always go through ffmpeg.
         full_audio = ytdlp("-f", "Audio_Only", "--downloader", "m3u8:native",
                            "--concurrent-fragments", str(args.fragments),
-                           "-o", str(OUT / "audio_full.%(ext)s"), args.url)
+                           "-o", str(out / "audio_full.%(ext)s"), args.url)
         results["audio"] = {"file": str(full_audio.relative_to(REPO)),
                             "download_s": round(time.monotonic() - t0, 2),
                             "size_bytes": full_audio.stat().st_size, "reused": False}
@@ -193,7 +202,7 @@ def main() -> int:
     print(f"audio: {a['size_bytes'] / 2**20:.1f} MiB in {a['download_s']} s  ({a['file']})")
 
     for i, section in enumerate(args.sections, 1):
-        r = measure_section(args.url, args.format, section, full_audio, i)
+        r = measure_section(args.url, args.format, section, full_audio, i, out)
         results["sections"].append(r)
         fmt_ = r["ffprobe"]["format"]
         print(
@@ -203,8 +212,8 @@ def main() -> int:
             f"({r['pts0_error_ms'] / FRAME_MS:+.2f} frames @30) | ncc {r['ncc_peak']} vs {r['ncc_second']}"
         )
 
-    (OUT / "results.json").write_text(json.dumps(results, indent=2))
-    print(f"saved {(OUT / 'results.json').relative_to(REPO)}")
+    (out / "results.json").write_text(json.dumps(results, indent=2))
+    print(f"saved {(out / 'results.json').relative_to(REPO)}")
     return 0
 
 
