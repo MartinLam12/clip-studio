@@ -8,7 +8,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 ## Week 1 · Render core
 
 - [x] W1-F1 Fixture script `scripts/make_fixtures.sh`: colour bars with quadrant markers (10 s), flash + beep (15 s), silent video (30 s), facecam overlay with a mid-clip layout change (60 s). Generated only, nothing committed under data/. Spec: "Test plan > Fixtures".
-- [ ] W1-R1 Renderer: build the ffmpeg filter graph from a validated ClipSpec for stacked-facecam, talking-head and safe-fit-blur, with 60 to 30 fps conversion. Tests T06, T07. Run the verify-render skill. Spec: "Layout and visual style", "ClipSpec v1". Seek by timestamp; section files start 0–1.5 s late (next keyframe).
+- [x] W1-R1 Renderer: build the ffmpeg filter graph from a validated ClipSpec for stacked-facecam, talking-head and safe-fit-blur, with 60 to 30 fps conversion. Tests T06, T07. Run the verify-render skill. Spec: "Layout and visual style", "ClipSpec v1". Seek by timestamp; section files start 0–1.5 s late (next keyframe).
 - [ ] W1-R2 Captions and hook overlay via ASS, same compiler for both. Tests T08, T09. Run the verify-render skill. Spec: "Layout and visual style > Captions / Hook line".
 - [ ] W1-J1 Database and worker: SQLModel tables from the data model, Alembic migration, jobs claim query, worker loop with lock file, heartbeat, process groups. Tests T10, T11, T12, and finish T03's "no job created" check. Spec: "Data model", "Jobs, storage and caching".
 - [ ] W1-E1 Export: validation, outbox, manifest, atomic publish. Test T13. Spec: "Jobs, storage and caching > Atomic files".
