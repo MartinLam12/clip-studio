@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Clip Studio backend"
 requires-python = "==3.13.*"
 dependencies = [
+    "numpy>=2.5.5",
     "pydantic>=2.10,<3",
     "yt-dlp>=2026.11.23",
 ]
