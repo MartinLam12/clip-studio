@@ -698,6 +698,7 @@ These defaults unblock the build; none is evidence that it beats the alternative
 | ASR | One backend chosen after a hardware test (WhisperX on a compatible NVIDIA GPU; otherwise a local alternative or opted-in hosted ASR) | Word timing, speed or cost falls short |
 | LLM | Off by default; one provider, strict schema, cached | Heuristic precision@12 is below 40% |
 | Renderer | FFmpeg + ASS; up to 3 layers, 2 overlays | An effect cannot be done this way |
+| Output frame rate | 30 fps for v1, including from 60 fps sources | After Week 4: revisit 60 fps |
 | Layouts | Stacked and talking-head with cover; blurred safe fit as fallback | Real clips show a need for more styles |
 | Live updates | Polling every 2 s | Never, for one local user |
 | Retention | Keep originals; delete only when you confirm | Disk becomes the bottleneck |
@@ -708,7 +709,7 @@ Auto-posting, trend mining, zoom and motion effects, music and sound effects, a 
 
 ### Open questions
 
-- Does Twitch offer an audio-only rendition for the VODs you will clip? (Week 1 check)
+- ~~Does Twitch offer an audio-only rendition for the VODs you will clip? (Week 1 check)~~ **Answered 2026-12-03: yes.** `yt-dlp -F` on video 2948245361 (2 h 46 min) lists `Audio_Only`, AAC-LC (`mp4a.40.2`) at \~218 kbps, \~259 MiB. That VOD's source rendition is 1080p60 H.264 at \~4.85 Mbps, below the 6 Mbps used in the disk estimates.
 - Is section download accurate to one frame? (Week 1 check)
 - Which GPU, if any, is on the machine that will run this? This decides the ASR backend.
 - What are the Lacy campaign's rules: required credit, watermark, tags, length limits, posting platforms? They go on the profile.
