@@ -249,6 +249,9 @@ ClipSpec is the only input the renderer reads: packaging writes revision 1, each
 - **Fit** is `cover` (crop to fill) or `contain` (fit inside). **Effect** is `none` or `blur`, with fixed parameters chosen by the renderer. No free-form filter text anywhere.
 - **Assets** are pinned by ID and SHA-256, including the font. Missing original media fails explicitly; final renders never fall back to a proxy.
 - **Determinism.** The same inputs give the same spec and timeline, ignoring generated IDs and timestamps. Bit-identical video across encoder versions is not promised.
+- **Clip length** (1–90 s) is checked in 30 fps frames after rounding, not raw ms.
+- **Fixed integer fields** (`schema_version`, output width/height/fps/LUFS) accept only an exact integer; `true` and `1.0` are rejected.
+- **Errors** point at the exact field; cross-field errors point at the list and name the item in the message.
 
 ### Limits
 

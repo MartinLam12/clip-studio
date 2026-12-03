@@ -17,5 +17,5 @@ Full design: docs/SPEC.md. Read the relevant section before any task.
 - If the spec is unclear or seems wrong, ask instead of guessing.
 
 ## Commands
-- Tests: cd backend && pytest
+- Tests: cd backend && uv run pytest
 - API: cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000
