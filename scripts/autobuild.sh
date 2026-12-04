@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Run Claude Code unattended, one task per run, until tasks run out or it gets stuck.
 # Usage (macOS, keeps the laptop awake):  caffeinate -i bash scripts/autobuild.sh 12
-# Argument: maximum number of runs (default 10).
+# Argument: maximum number of task runs (default 10).
+# If Claude hits a usage limit, the loop waits and retries instead of stopping:
+#   LIMIT_WAIT_MIN (default 30) minutes per wait, LIMIT_MAX_HOURS (default 10) in total.
 
 set -u
 MAX_RUNS="${1:-10}"
+LIMIT_WAIT_MIN="${LIMIT_WAIT_MIN:-30}"
+LIMIT_MAX_HOURS="${LIMIT_MAX_HOURS:-10}"
 BRANCH="auto/mvp"
 LOG_DIR="logs"
 
@@ -28,7 +32,10 @@ fi
 no_progress=0
 failing=0
 stop_reason=""
-for run in $(seq 1 "$MAX_RUNS"); do
+waited_min=0
+run=0
+while [ "$run" -lt "$MAX_RUNS" ]; do
+  run=$((run + 1))
   if ! grep -q '^- \[ \]' docs/TASKS.md; then
     echo "All tasks are ticked."; break
   fi
@@ -45,6 +52,22 @@ for run in $(seq 1 "$MAX_RUNS"); do
     --max-turns 120 \
     > "$LOG_DIR/run-$stamp.log" 2>&1
   after_run=$(git rev-parse HEAD)   # commits made by Claude itself
+
+  # Usage limit: keep any partial work, wait, and retry without using up a run.
+  if [ "$before" = "$after_run" ] && grep -qE "hit your .*limit" "$LOG_DIR/run-$stamp.log"; then
+    if [ -n "$(git status --porcelain)" ]; then
+      git add -A && git commit -q -m "autobuild: partial work before usage limit"
+    fi
+    if [ $((waited_min + LIMIT_WAIT_MIN)) -gt $((LIMIT_MAX_HOURS * 60)) ]; then
+      echo "  usage limit; already waited ${waited_min} min. Stopping."; break
+    fi
+    echo "  usage limit: $(grep -oE "hit your .*" "$LOG_DIR/run-$stamp.log" | head -1)"
+    echo "  waiting ${LIMIT_WAIT_MIN} min (waited ${waited_min} min so far)"
+    sleep $((LIMIT_WAIT_MIN * 60))
+    waited_min=$((waited_min + LIMIT_WAIT_MIN))
+    run=$((run - 1))
+    continue
+  fi
 
   # Independent check: the loop does not trust the run's own report.
   if (cd backend && uv run pytest -q > "../$LOG_DIR/tests-$stamp.log" 2>&1); then
