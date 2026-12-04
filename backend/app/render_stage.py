@@ -19,6 +19,7 @@ from app import export, jobs, proc, renderer
 from app.files import fsync_dir as _fsync_dir
 from app.files import resolve_data_path as resolve_asset_path
 from app.files import sha256_file, write_synced  # noqa: F401  (re-exported for callers and tests)
+from app.captions import ASS_FILENAME, needs_font
 from app.jobs import Outcome
 from app.models import Asset, Clip, ClipSpecRow, Job, Render, new_id, now_ms
 from app.schemas import ClipSpec
@@ -41,13 +42,16 @@ class RenderStage:
                 raise JobError("spec_missing", f"clip {render.clip_id} has no revision {render.spec_revision}")
             spec = ClipSpec.model_validate_json(row.spec_json)
             asset = s.get(Asset, spec.source.asset_id)
+            font = s.get(Asset, spec.captions.style.font_asset_id) if needs_font(spec) else None
             render_id, clip_id, revision = render.id, render.clip_id, render.spec_revision
             spec_hash = row.content_hash
 
         source_path = self._check_source(ctx.data_dir, spec, asset)
+        font_path = self._check_font(ctx.data_dir, spec, font) if needs_font(spec) else None
         work = ctx.tmp_dir / "render"
         try:
-            result = renderer.render(spec, source_path, work, cancel=ctx.cancel, pgid_file=ctx.pgid_file)
+            result = renderer.render(spec, source_path, work, cancel=ctx.cancel, pgid_file=ctx.pgid_file,
+                                     font_path=font_path)
         except renderer.RenderError as e:
             raise JobError("render_failed", str(e)) from e
 
@@ -60,6 +64,10 @@ class RenderStage:
             "spec_revision": revision,
             "spec_content_hash": spec_hash,
             "source": {"asset_id": spec.source.asset_id, "sha256": spec.source.sha256},
+            "font": ({"asset_id": spec.captions.style.font_asset_id, "sha256": spec.captions.style.font_sha256}
+                     if font_path is not None else None),
+            "captions": ({"file": ASS_FILENAME, "sha256": sha256_file(work / ASS_FILENAME)}
+                         if (work / ASS_FILENAME).exists() else None),
             "output": {"file": "video.mp4", "sha256": video_sha, "size_bytes": size, "frames": result.frames},
             "job_id": ctx.job.id,
             "rendered_at": now_ms(),
@@ -117,6 +125,22 @@ class RenderStage:
             raise JobError("asset_missing", f"source asset {asset.id!r} file is missing: {asset.relative_path}")
         if path.stat().st_size != asset.size_bytes:
             raise JobError("asset_mismatch", f"source asset {asset.id!r} file size differs from its row")
+        return path
+
+    @staticmethod
+    def _check_font(data_dir: Path, spec: ClipSpec, asset: Asset | None) -> Path:
+        style = spec.captions.style
+        if asset is None or asset.kind != "font":
+            raise JobError("font_missing", f"font asset {style.font_asset_id!r} does not exist")
+        if asset.state != "ready":
+            raise JobError("font_missing", f"font asset {asset.id!r} is {asset.state}")
+        if asset.sha256 != style.font_sha256:
+            raise JobError("font_mismatch", f"font asset {asset.id!r} has a different SHA-256 than the spec pins")
+        path = resolve_asset_path(data_dir, asset.relative_path)
+        if not path.is_file():
+            raise JobError("font_missing", f"font asset {asset.id!r} file is missing: {asset.relative_path}")
+        if path.stat().st_size != asset.size_bytes:
+            raise JobError("font_mismatch", f"font asset {asset.id!r} file size differs from its row")
         return path
 
     def on_end(self, session: Session, job: Job, status: str) -> None:

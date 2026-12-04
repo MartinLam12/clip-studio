@@ -98,12 +98,13 @@ def run(
     timeout_s: float | None = None,
     cancel: threading.Event | None = None,
     pgid_file: Path | None = None,
+    cwd: Path | None = None,
 ) -> Completed:
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise TypeError("argv must be a non-empty list of str")
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                start_new_session=True)
+                                start_new_session=True, cwd=cwd)
         pgid = proc.pid  # session leader: pgid == pid
         if pgid_file is not None:
             pgid_file.write_text(json.dumps({"pgid": pgid, "started": process_start(pgid)}))

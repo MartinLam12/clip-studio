@@ -13,11 +13,12 @@ Steps:
 4. Stop the worker (SIGTERM), check each exported clip with ffprobe and print a
    JSON report (also written to ``<data>/gate_report.json``).
 
-Captions and the hook line are in every spec (verify-render step 1) but are
-not drawn until W1-R2 lands (needs an ffmpeg with libass).
+Captions and the hook line are in every spec (verify-render step 1) and are
+drawn with libass (W1-R2). The pinned font is ``--font`` (default: the macOS
+system Arial Bold), installed as font asset ``font_01``; nothing is downloaded.
 
 Usage (from backend/):
-    uv run python ../scripts/week1_gate.py --fixtures <dir with facecam_layout.mp4> --data-dir <new dir>
+    uv run python ../scripts/week1_gate.py --fixtures <dir with facecam_layout.mp4> --data-dir <new dir> [--font F.ttf]
 Exit code 0 only when all three exports are ready and valid.
 """
 
@@ -39,12 +40,14 @@ from sqlmodel import select  # noqa: E402
 
 from app import db, jobs  # noqa: E402
 from app.files import sha256_file  # noqa: E402
+from app.fonts import SYSTEM_FONT, install_font  # noqa: E402
 from app.media import probe  # noqa: E402
 from app.models import Asset, Candidate, Clip, Export, Generation, Job, Render, Vod  # noqa: E402
 
 FIXTURE = "facecam_layout.mp4"  # 1920x1080, 60 fps, 60 s, facecam moves at 30 s
 VOD_ID = "vod_gate"
 ASSET_ID = "asset_gate_src"
+FONT_ASSET_ID = "font_01"
 CLIP_FRAMES = 300  # every gate clip is 10 s at 30 fps
 
 FULL = {"x": 0, "y": 0, "w": 1, "h": 1}
@@ -93,7 +96,7 @@ GATE_CLIPS = {
 WORDS = ["WAIT", "what", "was", "THAT", "no", "way"]
 
 
-def hand_written_spec(clip_id: str, preset: str, sha: str) -> dict:
+def hand_written_spec(clip_id: str, preset: str, sha: str, font_sha: str) -> dict:
     c = GATE_CLIPS[preset]
     segments = [{"id": f"seg_{i + 1:02d}", "source_in_ms": a, "source_out_ms": b}
                 for i, (a, b) in enumerate(c["segments"])]
@@ -112,7 +115,7 @@ def hand_written_spec(clip_id: str, preset: str, sha: str) -> dict:
         "segments": segments,
         "layers": c["layers"],
         "captions": {
-            "style": {"font_asset_id": "font_01", "font_sha256": "b" * 64, "font_size_px": 64,
+            "style": {"font_asset_id": FONT_ASSET_ID, "font_sha256": font_sha, "font_size_px": 64,
                       "color": "#FFFFFF", "highlight_color": "#FFE14D", "outline_px": 4,
                       "anchor_x": 0.5, "anchor_y": c["caption_y"], "max_words": 3},
             "words": words,
@@ -125,7 +128,7 @@ def hand_written_spec(clip_id: str, preset: str, sha: str) -> dict:
     }
 
 
-def seed(data: Path, fixture: Path) -> dict[str, str]:
+def seed(data: Path, fixture: Path, font: Path) -> dict[str, str]:
     """Fresh data dir with the source asset and one clip per preset. Returns {preset: clip_id}."""
     db.migrate(data / "app.db")
     engine = db.make_engine(data / "app.db")
@@ -139,6 +142,7 @@ def seed(data: Path, fixture: Path) -> dict[str, str]:
     clips = {}
     try:
         with db.session(engine) as s:
+            font_sha = install_font(s, data, font, asset_id=FONT_ASSET_ID).sha256
             s.add(Vod(id=VOD_ID, source_url="https://www.twitch.tv/videos/1", platform="twitch", state="ready",
                       duration_ms=60_000))
             s.flush()
@@ -154,7 +158,7 @@ def seed(data: Path, fixture: Path) -> dict[str, str]:
                 clip_id = f"clp_gate_{n}"
                 s.add(Clip(id=clip_id, generation_id="gen_gate", candidate_id=f"cand_gate_{n}"))
                 s.commit()
-                jobs.add_spec_revision(s, clip_id, hand_written_spec(clip_id, preset, sha))
+                jobs.add_spec_revision(s, clip_id, hand_written_spec(clip_id, preset, sha, font_sha))
                 clips[preset] = clip_id
     finally:
         engine.dispose()
@@ -251,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fixtures", type=Path, required=True, help="W1-F1 fixtures dir")
     ap.add_argument("--data-dir", type=Path, required=True, help="new, empty data dir for the gate")
     ap.add_argument("--timeout-s", type=float, default=900)
+    ap.add_argument("--font", type=Path, default=SYSTEM_FONT, help="TTF/OTF to pin for captions and hooks")
     args = ap.parse_args(argv)
 
     data = args.data_dir.resolve()
@@ -261,13 +266,16 @@ def main(argv: list[str] | None = None) -> int:
     if not fixture.is_file():
         print(f"missing fixture {fixture}; run scripts/make_fixtures.sh first", file=sys.stderr)
         return 2
+    if not args.font.is_file():
+        print(f"missing font {args.font}; pass --font with a TTF/OTF", file=sys.stderr)
+        return 2
     data.mkdir(parents=True, exist_ok=True)
 
     started = time.monotonic()
-    clips = seed(data, fixture)
+    clips = seed(data, fixture, args.font)
     report = wait_for_exports(data, clips, args.timeout_s)
     report["elapsed_s"] = round(time.monotonic() - started, 1)
-    report["captions_drawn"] = False  # W1-R2 (libass) is not built yet
+    report["captions_drawn"] = True
     ok = report["result"] == "ready"
     if ok:
         for clip in report["clips"].values():

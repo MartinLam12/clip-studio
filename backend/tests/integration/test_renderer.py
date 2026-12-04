@@ -128,6 +128,25 @@ def test_silent_source_gets_an_aac_track(fixtures, tmp_path):
     assert np.abs(decode_audio(result.video_path)).max() == 0
 
 
+@pytest.mark.parametrize("segment", [(0, 1_000), (0, 2_000), (500, 2_900)])
+def test_short_all_silent_audio_is_normalized_to_silence(fixtures, tmp_path, segment):
+    # The flash fixture's audio is digital silence before the first beep at 3 s;
+    # loudnorm turns short silence into NaN, which the AAC encoder refuses.
+    out, meta = fixtures
+    spec = make_spec("talking-head", [segment], duration_ms=15_000)
+    result = render(spec, out / meta["flash_beep"]["file"], tmp_path)
+    assert_valid_output(result.video_path, (segment[1] - segment[0]) * 30 // 1000)
+    assert np.abs(decode_audio(result.video_path)).max() == 0
+
+
+def test_normalize_keeps_a_loud_tone(fixtures, tmp_path):
+    out, meta = fixtures
+    spec = make_spec("talking-head", [(2_000, 4_000)], duration_ms=15_000)  # beep at 3.0-3.1 s
+    result = render(spec, out / meta["flash_beep"]["file"], tmp_path)
+    audio = decode_audio(result.video_path)
+    assert np.isfinite(audio).all() and np.abs(audio).max() > 0.1
+
+
 @pytest.fixture(scope="module")
 def section(fixtures, tmp_path_factory) -> Path:
     """flash_beep.mp4 cut like a yt-dlp section: content starts 1 s into the requested range.

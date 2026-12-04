@@ -19,23 +19,30 @@ Graph shape:
   pixels), fitted (cover: scale up + centre crop; contain: scale to fit,
   centred), optionally blurred (fixed parameters) and overlaid at its
   destination on a black 1080x1920 canvas, in list order.
+* Captions and the hook line, when the spec has any, are compiled to
+  ``captions.ass`` (``app.captions``) and drawn last with libass. ffmpeg runs
+  with the work dir as its current directory and the filter names only the
+  fixed relative paths ``captions.ass`` and ``fonts``, so no path or text ever
+  needs filter escaping. ``fonts/`` holds a copy of the pinned font (checked
+  against the spec's SHA-256) and is removed after the run.
 * Audio: optional gain, then loudnorm to -14 LUFS / -1 dBTP when
   ``audio.normalize`` and the source has audio.
-
-Captions and overlays (hook line) are compiled to ASS in W1-R2; this module
-does not draw them yet.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
 from app import proc
+from app.captions import ASS_FILENAME, compile_ass, needs_font
+from app.files import sha256_file
+from app.fonts import FontError, read_font_info
 from app.geometry import NormRect, PixelRect, round_even, to_pixels
 from app.media import MediaInfo, ProbeError, probe
 from app.schemas import Layer, ClipSpec
@@ -52,7 +59,17 @@ BLUR_DOWNSCALE = 4
 BLUR_BOX = "boxblur=10:2"
 BLUR_DARKEN = "eq=brightness=-0.08"
 
-VIDEO_ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+# loudnorm outputs NaN for every sample when a short input (< ~3 s) is pure
+# digital silence (ffmpeg 8.1, checked 2026-12-04), and the AAC encoder then
+# refuses it. Map non-finite samples to silence.
+NAN_TO_ZERO = ("aeval=exprs='if(isnan(val(0))+isinf(val(0)),0,val(0))"
+               "|if(isnan(val(1))+isinf(val(1)),0,val(1))'")
+
+FONTS_DIRNAME = "fonts"
+# Fixed text: the only file names the filter graph ever references.
+ASS_FILTER = f"ass=filename={ASS_FILENAME}:fontsdir={FONTS_DIRNAME}"
+
+VIDEO_ENCODE =["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-profile:v", "high", "-r", str(FPS), "-fps_mode", "cfr"]
 AUDIO_ENCODE = ["-c:a", "aac", "-b:a", "160k", "-ar", str(AUDIO_RATE), "-ac", "2"]
 
@@ -171,7 +188,8 @@ def build_filter_graph(spec: ClipSpec, info: MediaInfo) -> str:
         chains.append(f"[src{j}]{chain}[lay{j}]")
         chains.append(f"[{below}][lay{j}]overlay=x={x}:y={y}:shortest=1[comp{j}]")
         below = f"comp{j}"
-    chains.append(f"[{below}]trim=end_frame={frames},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[vout]")
+    text = f",{ASS_FILTER}" if needs_font(spec) else ""
+    chains.append(f"[{below}]trim=end_frame={frames},setpts=PTS-STARTPTS,format=yuv420p{text},setsar=1[vout]")
 
     # Audio: gain, loudness, exact length.
     audio = []
@@ -179,7 +197,8 @@ def build_filter_graph(spec: ClipSpec, info: MediaInfo) -> str:
     if info.has_audio and gain != 0:
         audio.append(f"volume={gain:.3f}dB")
     if info.has_audio and spec.audio.normalize:
-        audio.append(f"loudnorm=I={spec.output.target_lufs}:TP=-1:LRA=11,aresample={AUDIO_RATE}")
+        audio.append(f"loudnorm=I={spec.output.target_lufs}:TP=-1:LRA=11,aresample={AUDIO_RATE},"
+                     f"aformat=sample_fmts=fltp:channel_layouts=stereo,{NAN_TO_ZERO}")
     audio.append(f"apad=whole_len={samples},atrim=end_sample={samples},asetpts=PTS-STARTPTS")
     chains.append(f"[acat]{','.join(audio)}[aout]")
     return ";".join(chains)
@@ -226,10 +245,13 @@ def render(
     timeout_s: float | None = None,
     cancel: threading.Event | None = None,
     pgid_file: Path | None = None,
+    font_path: Path | None = None,
 ) -> RenderResult:
-    """Render ``spec`` into ``work_dir/video.mp4`` (+ ``command.json``).
+    """Render ``spec`` into ``work_dir/video.mp4`` (+ ``command.json``, and
+    ``captions.ass`` when the spec draws captions or a hook line).
 
-    The caller resolves the source asset (by ID and SHA-256) to ``source_path``,
+    The caller resolves the source asset (by ID and SHA-256) to ``source_path``
+    and, when the spec draws text, its pinned font asset to ``font_path``;
     passes a fresh ``work_dir`` per render (tmp/{job_id}/) and moves the
     finished work_dir into place. The video is written to a
     partial name, probed (codec, size, 30 fps, exact frame count) and only then
@@ -246,10 +268,16 @@ def render(
     except ProbeError as e:
         raise RenderError(str(e)) from e
 
+    ass_text = None
+    if needs_font(spec):
+        ass_text = compile_ass(spec, _check_font(spec, font_path))
+
     work_dir = Path(work_dir)
     partial = work_dir / "video.partial.mp4"
     final = work_dir / "video.mp4"
     command_path = work_dir / "command.json"
+    ass_path = work_dir / ASS_FILENAME
+    fonts_dir = work_dir / FONTS_DIRNAME
     argv = build_command(spec, source_path, partial, info)  # raises before touching work_dir
     frames = total_frames(spec.timeline())
     if timeout_s is None:
@@ -257,8 +285,17 @@ def render(
 
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
+        if ass_text is not None:
+            _write_synced(ass_path, ass_text)
+            # libass loads every file in fontsdir: start empty, hold only the pinned font.
+            shutil.rmtree(fonts_dir, ignore_errors=True)
+            fonts_dir.mkdir()
+            font_copy = fonts_dir / f"font{Path(font_path).suffix.lower()}"
+            shutil.copyfile(font_path, font_copy)
+            if sha256_file(font_copy) != spec.captions.style.font_sha256:
+                raise RenderError(f"font asset {spec.captions.style.font_asset_id!r} changed while being copied")
         try:
-            res = proc.run(argv, timeout_s=timeout_s, cancel=cancel, pgid_file=pgid_file)
+            res = proc.run(argv, timeout_s=timeout_s, cancel=cancel, pgid_file=pgid_file, cwd=work_dir)
         except proc.Timeout as e:
             raise RenderError(f"ffmpeg timed out after {timeout_s:.0f} s") from e
         if res.returncode != 0:
@@ -266,12 +303,7 @@ def render(
         _validate_output(partial, spec, frames)
         with open(partial, "rb") as f:
             os.fsync(f.fileno())
-        command_tmp = work_dir / "command.json.partial"
-        with open(command_tmp, "w") as f:
-            f.write(json.dumps({"argv": argv}, indent=2))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(command_tmp, command_path)
+        _write_synced(command_path, json.dumps({"argv": argv, "cwd": "."}, indent=2))
         os.replace(partial, final)
         dir_fd = os.open(work_dir, os.O_RDONLY)
         try:
@@ -279,8 +311,36 @@ def render(
         finally:
             os.close(dir_fd)
     except BaseException:
-        # Only this attempt's partial files; never a previously published video or command.
-        for p in (partial, work_dir / "command.json.partial"):
+        # Only this attempt's files; never a previously published video or command.
+        for p in (partial, work_dir / "command.json.partial", work_dir / (ASS_FILENAME + ".partial"), ass_path):
             p.unlink(missing_ok=True)
         raise
+    finally:
+        # The font copy is only for this ffmpeg run; the asset stays in the library.
+        shutil.rmtree(fonts_dir, ignore_errors=True)
     return RenderResult(video_path=final, command_path=command_path, argv=argv, frames=frames)
+
+
+def _write_synced(path: Path, content: str) -> None:
+    partial = path.with_name(path.name + ".partial")
+    with open(partial, "w", encoding="utf-8") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(partial, path)
+
+
+def _check_font(spec: ClipSpec, font_path: Path | None):
+    """The pinned font's info, after checking the file is the one the spec pins."""
+    style = spec.captions.style
+    if font_path is None:
+        raise RenderError(f"spec draws text but font asset {style.font_asset_id!r} was not supplied")
+    font_path = Path(font_path)
+    if not font_path.is_file():
+        raise RenderError(f"font asset {style.font_asset_id!r} is missing: {font_path}")
+    if sha256_file(font_path) != style.font_sha256:
+        raise RenderError(f"font asset {style.font_asset_id!r} does not match the spec's font_sha256")
+    try:
+        return read_font_info(font_path)
+    except FontError as e:
+        raise RenderError(f"font asset {style.font_asset_id!r}: {e}") from e

@@ -49,6 +49,10 @@ def make_spec(
     layers: list[dict] | None = None,
     hook: str | None = None,
     normalize: bool = True,
+    words: list[dict] | None = None,
+    font_sha256: str = "b" * 64,
+    caption_y: float = 0.40,
+    hook_y: float = 0.07,
 ) -> ClipSpec:
     length = sum(b - a for a, b in segments)
     data = {
@@ -67,14 +71,14 @@ def make_spec(
                      for i, (a, b) in enumerate(segments)],
         "layers": layers if layers is not None else preset_layers(preset),
         "captions": {
-            "style": {"font_asset_id": "font_01", "font_sha256": "b" * 64, "font_size_px": 64, "color": "#FFFFFF",
-                      "highlight_color": "#FFE14D", "outline_px": 4, "anchor_x": 0.5, "anchor_y": 0.40,
-                      "max_words": 3},
-            "words": [],
+            "style": {"font_asset_id": "font_01", "font_sha256": font_sha256, "font_size_px": 64,
+                      "color": "#FFFFFF", "highlight_color": "#FFE14D", "outline_px": 4, "anchor_x": 0.5,
+                      "anchor_y": caption_y, "max_words": 3},
+            "words": words or [],
         },
         "overlays": [] if hook is None else [
             {"id": "hook", "kind": "hook", "text": hook, "start_ms": 0, "end_ms": length,
-             "anchor_x": 0.5, "anchor_y": 0.07, "font_size_px": 58}
+             "anchor_x": 0.5, "anchor_y": hook_y, "font_size_px": 58}
         ],
         "audio": {"source_gain_db": 0.0, "normalize": normalize},
         "meta": {"title": "", "description": "", "hashtags": [], "credit": "Test"},
