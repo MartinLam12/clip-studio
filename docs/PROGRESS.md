@@ -217,3 +217,46 @@ Captions and the hook line, drawn by one ASS compiler with libass.
   - libass also has the system font provider (CoreText), so a pinned font whose family name is also installed system-wide could in principle resolve to the system copy. With Arial Bold they are the same face.
   - On bright yellow footage the yellow highlight relies on its 4 px black outline for contrast. It is readable on the fixture bars.
   - Glyphs missing from the pinned font (emoji, some CJK) depend on the machine's fallback fonts.
+
+## 2026-12-04 W1-G
+
+**Week 1 gate: PASSED.** Three valid 1080×1920 clips, one per preset, were rendered from a local fixture with hand-written specs, through the worker process, and exported. No app code changed this run.
+
+- **Pre-check.** `uv run pytest -q` gave 236 passed. `tests/integration/test_week1_gate.py` runs the same script in CI.
+- **Run.**
+  - Fixtures: `bash scripts/make_fixtures.sh tmp/fixtures-w1g`.
+  - Gate: `uv run --project backend python scripts/week1_gate.py --fixtures tmp/fixtures-w1g --data-dir tmp/gate-w1g`. It exited 0 with `ok: true` and `result: ready` after 8.4 s.
+  - The report is in `tmp/gate-w1g/gate_report.json` and the worker log in `tmp/gate-w1g/worker.log`.
+  - All 3 render jobs and 3 export jobs ran in the real `python -m app.worker` process and succeeded.
+- **Exports** (`tmp/gate-w1g/outbox/`):
+
+  | Preset | Export |
+  | --- | --- |
+  | stacked-facecam | `exp_030f12656ed7a2d3` |
+  | talking-head | `exp_b6ace77372565d2e` |
+  | safe-fit-blur | `exp_e362bf7da1cfdb35` |
+
+  Each export folder holds exactly `clip.mp4`, `manifest.json` and `metadata.txt`. ffprobe: h264/aac, 1080×1920, 30 fps, 300 frames. The manifest pins revision 1, and its SHA-256 matches `clip.mp4`.
+- **verify-render on the exported files.**
+  - Frames are at 1/5/9 s (10/50/90 %), plus `t2s.png` at 2 s, with a contact sheet per preset, in `tmp/frames/w1g/<preset>/`. I used a subfolder so the W1-R2 frames in `tmp/frames/<preset>/` are kept. The helper is `tmp/w1g_verify.py`.
+  - I opened each PNG and looked at it:
+    - **stacked-facecam: pass.**
+      - The face (smptebars) fills the top 38 % and the gameplay fills the rest, with no gap row.
+      - The hook "He did NOT see that coming" is fully visible at the top.
+      - Captions sit at the seam, below the face. The highlight moves from WHAT (1 s) to THAT (2 s).
+      - The cut at 5 s is clean on the contact sheet.
+    - **talking-head: pass.**
+      - The frame is full, with no bars.
+      - The hook `Chat was right {again}` sits at y ≈ 0.10, braces drawn literally.
+      - Captions sit at y ≈ 0.70.
+    - **safe-fit-blur: pass.**
+      - Blurred fill is above and below the full 16:9 picture.
+      - The hook is above the strip and the captions below it.
+      - The fixture's burned timecode reads 26.000, 30.000 and 34.000 at 1, 5 and 9 s, which matches source in = 25 s. The facecam jumps to the top-left at 30 s, as built.
+  - **A/V sync.** A flash+beep clip with two segments (1–4 s and 6–9 s) also went through the worker and was exported, in `tmp/gate-w1g-sync/`. The flashes land at 2.0 s and 4.5 s and the beeps at 2.00002 s and 4.50002 s, a difference of 0.02 ms, including after the cut.
+- **Review subagent.** It found no defect in the gate result. Its process points (write the entry, record the frame checks) are covered by this entry. I left its three weaker points unchanged and list them as limits below.
+- **Limits and uncertain.**
+  - The gate specs only have 6 words, from 0.2 to 3.15 s of seg_01, so only the 1 s and 2 s frames show captions. The 50 % and 90 % frames show none. Captions across a full clip, including after a cut, were checked in W1-R2 with the same specs plus more words.
+  - In talking-head, the "face" is the centre of the bars, because the fixture has no large face. So "captions do not cover the face" was not really tested for that preset.
+  - In the report, `captions_drawn: true` is a constant, not a measurement. The frames are the evidence.
+  - On the yellow bar, the yellow highlight relies on its outline (already noted in W1-R2).
