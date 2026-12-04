@@ -142,3 +142,9 @@ Export: a ready render becomes `data/outbox/{export_id}/` with `clip.mp4`, `meta
   - The `IntegrityError` path for two concurrent `request_export` calls has no test.
   - Nothing is added for the "gallery entry" yet. The clip's `ready_render_id` is still set at render time, and the gallery is W2-U1.
   - The outbox clip is a full copy, so disk use is doubled per clip. A hardlink would save space but ties the outbox file to the render's inode.
+
+## 2026-12-04 setup
+- ffmpeg-full (with libass, so the `ass` and `subtitles` filters are available) is now first on PATH via `~/.zshrc` (`/opt/homebrew/opt/ffmpeg-full/bin`).
+- The old Homebrew ffmpeg crashed on a missing libx265 after the x265 upgrade. It was repaired by `brew upgrade ffmpeg` (8.1.2 -> 9.1), and `/opt/homebrew/bin/ffmpeg -version` now starts.
+- Backend tests with ffmpeg-full first on PATH: 175 passed.
+- W1-R2 unblocked (removed `[needs-human]`).
