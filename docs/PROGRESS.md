@@ -6,6 +6,8 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 
 - (W1-J1) "Data model > assets" lists kinds audio, chat, words, signals, source, section, font, but `renders.asset_id` must point at an asset for the rendered MP4. Proposal: add kind `render`. Built that way for now.
 - (W1-E1) "State transitions" gives exports pending → running → ready / failed / cancelled, but `exports.render_id` is unique, so a retry has to reuse the row: built as failed/cancelled/interrupted → pending on retry (an interrupted export job leaves the export `failed`). Proposal: add "failed / cancelled → pending on retry" to the export row of the table.
+- (W1-R2) T08 says emoji are "shown literally", but libass cannot draw colour emoji: with the pinned font they render as a missing-glyph box, and glyphs missing from the pinned font fall back to system fonts (machine-dependent). Nothing is injected either way. Proposal: T08 expects "no injection; emoji may show as a box", or the packager strips emoji from caption and hook text, or the spec pins a fallback font with emoji/CJK coverage. Built as "box" for now.
+- (W1-R2) "ClipSpec v1 > Assets" pins the font by ID + SHA-256 but no task says where the font comes from, and nothing may be downloaded. Built with `app/fonts.install_font` plus the macOS system Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) as the default in the gate script and tests. Proposal: name the v1 caption font in the spec (and how it is installed into `library/fonts/`).
 - (W1-J1) `clips.ready_render_id` and `renders.clip_id` reference each other. SQLite cannot add the second foreign key later with ALTER TABLE, so `ready_render_id` has no FK; code only sets it to a ready render of the same clip. Proposal: say so in the spec, or drop the column and derive it.
 
 ## 2026-12-03 W1-X1
@@ -148,3 +150,70 @@ Export: a ready render becomes `data/outbox/{export_id}/` with `clip.mp4`, `meta
 - The old Homebrew ffmpeg crashed on a missing libx265 after the x265 upgrade. It was repaired by `brew upgrade ffmpeg` (8.1.2 -> 9.1), and `/opt/homebrew/bin/ffmpeg -version` now starts.
 - Backend tests with ffmpeg-full first on PATH: 175 passed.
 - W1-R2 unblocked (removed `[needs-human]`).
+
+## 2026-12-04 W1-R2
+Captions and the hook line, drawn by one ASS compiler with libass.
+
+- **Compiler (`app/captions.py`).**
+  - Caption words are upper-cased and grouped 1–3 per line (`max_words`). A line never spans a cut or a pause over 700 ms.
+  - Each word has its own event showing the whole line with that word in `highlight_color`. The event lasts until the next word of the line starts, so the highlight stays on a word through a short pause inside its line.
+  - Times go through the frame-quantized timeline, and event boundaries sit halfway between frames. ffmpeg hands libass truncated ms, so a boundary placed exactly on a frame (for example frame 111 = 3700 ms, reported as 3699) would switch one frame late.
+  - A word shorter than one frame keeps a frame and stays in its line.
+  - The hook is a bold, top-centred line on a 75 % opaque black box (`BorderStyle 3`), at the overlay's anchor and size. It runs for the overlay's output-time interval.
+- **Escaping.** Every piece of spec text is escaped the same way:
+  - A backslash becomes backslash + U+2060.
+  - `{` and `}` become `\{` and `\}`.
+  - CR, LF, U+2028/2029 and control characters become spaces.
+  - I checked by rendering that libass draws all of these literally.
+- **Renderer.**
+  - When a spec has words or overlays, the renderer writes `captions.ass` into the work dir and appends `ass=filename=captions.ass:fontsdir=fonts` as the last video filter.
+  - ffmpeg runs with the work dir as its cwd (new `cwd` argument to `proc.run`), so no path or text ever needs filter escaping.
+  - The pinned font is checked against `font_sha256`, copied into a fresh `fonts/`, re-hashed, and the copy is removed after the run.
+  - `captions.ass` is published with the render. The render manifest records the font asset and the hash of `captions.ass`.
+- **Fonts (`app/fonts.py`).**
+  - Reads the family (name ID 1, which libass matches; not ID 16) and the weight (OS/2) from single TTF/OTF files.
+  - `install_font` copies into `library/fonts/{asset_id}` atomically. It refuses to overwrite another font's file or reuse its ID.
+  - The render stage resolves the font asset. A missing font gives `font_missing`; a different file gives `font_mismatch`.
+- **Fix outside captions.** Short (< ~3 s) all-silent audio made loudnorm output NaN, and the AAC encoder failed. Any short silent clip failed to render, for example a muted VOD stretch. Non-finite samples after loudnorm now become 0, which costs about 0.2 s per minute of audio.
+- **Week 1 gate script.** It installs the system Arial Bold as `font_01` (`--font` overrides it), and `captions_drawn` is now true.
+- **Tests.** 236 backend tests pass.
+  - `tests/unit/test_captions.py`:
+    - T08: braces, backslashes, `\N`, newlines, NUL, emoji and CJK give no override blocks beyond the compiler's own and no extra Dialogue or Style lines; the text is shown literally.
+    - T09: path and filter values in IDs and colours, and unknown `filter` / `fontsdir` / `path` fields, are rejected. Spec text never reaches the argv. No `shell=True` or `os.system` anywhere in `app/` or `scripts/`.
+    - Timing: frame boundaries against ffmpeg's truncated ms for 2700 frames, grouping, cuts, pauses, sub-frame words, styles, and the font name table.
+  - `tests/integration/test_captions_render.py` (real libass):
+    - An injected hook (`{\c&H0000FF&\fs200}RED\N{` + newline + emoji) is drawn white on one line, with no red.
+    - A braces word is drawn literally.
+    - Captions appear on exactly the expected frames, and the spoken word is yellow.
+    - The highlight moves on frame 111.
+    - A render job uses the font asset and publishes `captions.ass` and the manifest hashes.
+    - A missing or mismatched font fails the job.
+    - `install_font` never overwrites another font.
+  - `tests/integration/test_renderer.py`: short silent audio renders as silence, and a beep survives normalization.
+- **verify-render.** All three presets were rendered from `facecam_layout.mp4` with captions and a hook (the `scripts/week1_gate.py` specs plus words across the clip).
+  - Every output is h264/aac, 1080×1920, 30 fps, 300 frames.
+  - Frames at 10/50/90 % and contact sheets are in `tmp/frames/{stacked-facecam,talking-head,safe-fit-blur}/` (`f10.png`, `f50.png`, `f90.png`, `sheet.png`). Looked at:
+    - Stacked: hook fully visible over the face, captions at the seam (y ≈ 0.40), no gap row.
+    - Talking-head: hook at y ≈ 0.10, captions at y ≈ 0.70.
+    - Safe fit: hook above the strip, captions below it, blurred fill top and bottom.
+    - The hook and captions sit inside the frame with margin, `{again}`, `{IS}` and `BACK\SLASH` are drawn literally, and the highlight moves word by word.
+    - Stacked `f50.png` has no caption, because 5.0 s is the cut and the next word starts 100 ms later.
+  - Flash + beep (two segments, with captions and a hook): flashes at output 2.0 s and 4.5 s, beep onsets at 2.00002 s and 4.50002 s, so A/V are within one frame.
+- **Review subagent.** It found no escaping hole. Fixed:
+  - Boundaries were one frame late on about 2 % of frames.
+  - Sub-frame words vanished from the line.
+  - The ID 16 family name made libass pick a system font instead of the pinned copy.
+  - A regular-weight font was faux-bolded (Bold = 400 means 700 to libass).
+  - `install_font` could overwrite another font's file.
+  - A stale `fonts/` dir was not cleared and the copy was not re-hashed.
+  - The T09 shell scan did not cover `scripts/`.
+  - The manifest did not record `captions.ass`.
+
+  Not changed:
+  - The emoji box (see Spec proposals).
+  - `command.json` records `"cwd": "."`, meaning the render folder.
+  - The highlight stays on a word through pauses inside its line, up to the 700 ms line break. I read "the word being spoken" as the current word of the line.
+- **Uncertain.**
+  - libass also has the system font provider (CoreText), so a pinned font whose family name is also installed system-wide could in principle resolve to the system copy. With Arial Bold they are the same face.
+  - On bright yellow footage the yellow highlight relies on its 4 px black outline for contrast. It is readable on the fixture bars.
+  - Glyphs missing from the pinned font (emoji, some CJK) depend on the machine's fallback fonts.
