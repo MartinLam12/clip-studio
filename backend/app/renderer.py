@@ -30,11 +30,12 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
+import threading
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from app import proc
 from app.geometry import NormRect, PixelRect, round_even, to_pixels
 from app.media import MediaInfo, ProbeError, probe
 from app.schemas import Layer, ClipSpec
@@ -217,7 +218,15 @@ def _validate_output(path: Path, spec: ClipSpec, frames: int) -> None:
         raise RenderError("rendered file is invalid: " + "; ".join(problems))
 
 
-def render(spec: ClipSpec, source_path: Path, work_dir: Path, *, timeout_s: float | None = None) -> RenderResult:
+def render(
+    spec: ClipSpec,
+    source_path: Path,
+    work_dir: Path,
+    *,
+    timeout_s: float | None = None,
+    cancel: threading.Event | None = None,
+    pgid_file: Path | None = None,
+) -> RenderResult:
     """Render ``spec`` into ``work_dir/video.mp4`` (+ ``command.json``).
 
     The caller resolves the source asset (by ID and SHA-256) to ``source_path``,
@@ -225,6 +234,9 @@ def render(spec: ClipSpec, source_path: Path, work_dir: Path, *, timeout_s: floa
     finished work_dir into place. The video is written to a
     partial name, probed (codec, size, 30 fps, exact frame count) and only then
     renamed; on any failure nothing is left in work_dir.
+
+    ffmpeg runs in its own process group (``app.proc``); setting ``cancel``
+    stops it and raises ``proc.Cancelled``.
     """
     source_path = Path(source_path)
     if not source_path.is_file():
@@ -246,8 +258,8 @@ def render(spec: ClipSpec, source_path: Path, work_dir: Path, *, timeout_s: floa
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         try:
-            res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s, check=False)
-        except subprocess.TimeoutExpired as e:
+            res = proc.run(argv, timeout_s=timeout_s, cancel=cancel, pgid_file=pgid_file)
+        except proc.Timeout as e:
             raise RenderError(f"ffmpeg timed out after {timeout_s:.0f} s") from e
         if res.returncode != 0:
             raise RenderError(f"ffmpeg failed ({res.returncode}): {res.stderr.strip()[-2000:]}")
@@ -255,7 +267,10 @@ def render(spec: ClipSpec, source_path: Path, work_dir: Path, *, timeout_s: floa
         with open(partial, "rb") as f:
             os.fsync(f.fileno())
         command_tmp = work_dir / "command.json.partial"
-        command_tmp.write_text(json.dumps({"argv": argv}, indent=2))
+        with open(command_tmp, "w") as f:
+            f.write(json.dumps({"argv": argv}, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(command_tmp, command_path)
         os.replace(partial, final)
         dir_fd = os.open(work_dir, os.O_RDONLY)
