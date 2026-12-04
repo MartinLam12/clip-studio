@@ -34,7 +34,7 @@ from sqlmodel import Session, select
 
 from app import db, jobs, proc
 from app.jobs import Outcome
-from app.models import Export, Job, Render
+from app.models import Asset, Export, Job, Render
 
 log = logging.getLogger("clipstudio.worker")
 
@@ -87,9 +87,10 @@ class Stage(Protocol):
 
 def default_stages() -> dict[str, Stage]:
     from app.export import ExportStage
+    from app.ingest_stage import IngestStage
     from app.render_stage import RenderStage
 
-    return {"render": RenderStage(), "export": ExportStage()}
+    return {"ingest": IngestStage(), "render": RenderStage(), "export": ExportStage()}
 
 
 class Worker:
@@ -162,6 +163,7 @@ class Worker:
             shutil.rmtree(d, ignore_errors=True)
         self._remove_unrecorded_renders()
         self._remove_unrecorded_exports()
+        self._remove_unrecorded_ingest_files()
         if interrupted:
             log.warning("marked interrupted: jobs %s", interrupted)
         return interrupted
@@ -205,6 +207,15 @@ class Worker:
             if folder.name not in ready:
                 log.warning("removing outbox folder with no ready export: %s", folder.relative_to(self.data_dir))
                 shutil.rmtree(folder, ignore_errors=True)
+
+    def _remove_unrecorded_ingest_files(self) -> None:
+        """Delete audio/chat files published by an ingest that died before committing their asset rows."""
+        from app.ingest_stage import remove_unrecorded_ingest_files
+
+        with db.session(self.engine) as s:
+            recorded = set(s.exec(select(Asset.relative_path).where(Asset.kind.in_(("audio", "chat")))).all())
+        for path in remove_unrecorded_ingest_files(self.data_dir, recorded):
+            log.warning("removed ingest file with no asset row: %s", path.relative_to(self.data_dir))
 
     def _on_end(self, session: Session, job: Job, status: str) -> None:
         stage = self.stages.get(job.stage)

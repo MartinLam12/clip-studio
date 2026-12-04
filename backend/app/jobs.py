@@ -22,7 +22,7 @@ from sqlalchemy import text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import Session, select
 
-from app.models import JOB_FINAL, Clip, ClipSpecRow, Export, Job, Render, new_id, now_ms
+from app.models import JOB_FINAL, Clip, ClipSpecRow, Export, Job, Render, Vod, new_id, now_ms
 from app.schemas import ClipSpec
 
 MAX_ATTEMPTS = 3  # first run + at most 2 automatic retries
@@ -169,6 +169,11 @@ def _insert_retry(session: Session, job: Job, *, not_before: int = 0) -> int:
         if exp is not None and exp.status != "ready":
             exp.status = "pending"
             session.add(exp)
+    elif job.stage == "ingest" and job.vod_id is not None:
+        vod = session.get(Vod, job.vod_id)
+        if vod is not None and vod.state == "failed":
+            vod.state = "importing"
+            session.add(vod)
     return job_id
 
 
@@ -207,6 +212,8 @@ def request_cancel(session: Session, job_id: int) -> str:
             end_render(session, job, "cancelled")
         elif job.stage == "export" and job.status == "cancelled":
             end_export(session, job, "cancelled")
+        elif job.stage == "ingest" and job.status == "cancelled":
+            end_ingest(session, job, "cancelled")
         session.commit()
     except BaseException:
         session.rollback()
@@ -306,6 +313,19 @@ def end_export(session: Session, job: Job, status: str) -> None:
         return
     exp.status = "cancelled" if status == "cancelled" else "failed"
     session.add(exp)
+
+
+# Ingest -------------------------------------------------------------------
+
+
+def end_ingest(session: Session, job: Job, status: str) -> None:
+    """An ingest job that did not succeed leaves its VOD failed (unless a retry was queued)."""
+    if status == "retrying" or job.vod_id is None:
+        return
+    vod = session.get(Vod, job.vod_id)
+    if vod is not None and vod.state == "importing":
+        vod.state = "failed"
+        session.add(vod)
 
 
 # Spec revisions -----------------------------------------------------------
