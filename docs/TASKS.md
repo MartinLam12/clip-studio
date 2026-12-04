@@ -17,7 +17,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 
 ## Week 2 · Manual pipeline
 
-- [ ] W2-I1 Ingest: URL allowlist, audio-only download, chat download allowed to fail, disk check. Tests T14, T15. Mock the network in tests. Spec: "Security and rights", "Architecture > Pipeline order".
+- [x] W2-I1 Ingest: URL allowlist, audio-only download, chat download allowed to fail, disk check. Tests T14, T15. Mock the network in tests. Spec: "Security and rights", "Architecture > Pipeline order".
 - [ ] W2-A1 ASR benchmark: put ASR behind an interface with a fake adapter for tests. Benchmark candidate local backends that run on this machine on a 2-minute speech sample (time, word timestamps, rough accuracy). Write a recommendation to docs/PROGRESS.md. Do not pick one.
 - [ ] W2-A2 [needs-human] Choose the ASR backend from the W2-A1 recommendation, then implement windows-only transcription with it. Test T16.
 - [ ] W2-C1 Word-timed captions from transcript words, highlight colour on the spoken word. Tests T17, T18, T19, using the fake ASR adapter. Run verify-render.

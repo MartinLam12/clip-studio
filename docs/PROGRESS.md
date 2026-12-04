@@ -9,6 +9,8 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W1-R2) T08 says emoji are "shown literally", but libass cannot draw colour emoji: with the pinned font they render as a missing-glyph box, and glyphs missing from the pinned font fall back to system fonts (machine-dependent). Nothing is injected either way. Proposal: T08 expects "no injection; emoji may show as a box", or the packager strips emoji from caption and hook text, or the spec pins a fallback font with emoji/CJK coverage. Built as "box" for now.
 - (W1-R2) "ClipSpec v1 > Assets" pins the font by ID + SHA-256 but no task says where the font comes from, and nothing may be downloaded. Built with `app/fonts.install_font` plus the macOS system Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) as the default in the gate script and tests. Proposal: name the v1 caption font in the spec (and how it is installed into `library/fonts/`).
 - (W1-J1) `clips.ready_render_id` and `renders.clip_id` reference each other. SQLite cannot add the second foreign key later with ALTER TABLE, so `ready_render_id` has no FK; code only sets it to a ready render of the same clip. Proposal: say so in the spec, or drop the column and derive it.
+- (W2-I1) T15 needs "chat marked unavailable", but the data model has nowhere to record it: `vods` has no metadata column, and an asset row needs a file. Built as `chat: {available, reason, ...}` inside the audio asset's `metadata_json`, read with `ingest_stage.chat_status()`. Proposal: add `vods.metadata_json` (or a `chat_state` column), or bless the audio-asset field.
+- (W2-I1) The spec says "chat download" but names no source. yt-dlp 2026.11.23 has no Twitch chat support. Built with a pluggable `ChatSource`, and the default is Twitch's public web GraphQL endpoint (`VideoCommentsByOffsetOrCursor`, using yt-dlp's default public client ID; no account, no key). It is unofficial and may be blocked. Proposal: name the chat source in the spec.
 
 ## 2026-12-03 W1-X1
 
@@ -260,3 +262,62 @@ Captions and the hook line, drawn by one ASS compiler with libass.
   - In talking-head, the "face" is the centre of the bars, because the fixture has no large face. So "captions do not cover the face" was not really tested for that preset.
   - In the report, `captions_drawn: true` is a constant, not a measurement. The frames are the evidence.
   - On the yellow bar, the yellow highlight relies on its outline (already noted in W1-R2).
+
+## 2026-12-04 W2-I1
+
+Ingest stage: a Twitch VOD URL becomes an audio asset, plus a chat asset when chat can be fetched. The VOD then becomes `ready`. Commit e8f2843.
+
+- **`app/media.py`**
+  - `parse_twitch_vod_url` is the allowlist. It accepts only `https` on `www.twitch.tv` or `twitch.tv`, with path `/videos/<digits>`. It rejects:
+    - credentials, including a bare `@`,
+    - IP literals,
+    - any other host, port, scheme or path,
+    - backslashes, whitespace, control characters and non-ASCII,
+    - URLs longer than 2048 characters.
+
+    The query and fragment are ignored. Callers get the canonical URL, with leading zeros in the ID stripped.
+  - yt-dlp runs with `--ignore-config --no-plugin-dirs --no-cookies --no-cookies-from-browser --no-cache-dir --no-playlist --use-extractors twitch:vod`. Arguments are always an argv list run in the job's own process group, so the job can be cancelled.
+  - The first step is `--dump-single-json`, which downloads no media. `check_resolved` then requires all of:
+    - extractor `TwitchVod`,
+    - `webpage_url` and `original_url` that pass the allowlist,
+    - the same VOD ID.
+
+    A still-live VOD is refused (`vod_live`). The download step uses `--load-info-json` on that saved JSON, so it fetches exactly what was checked.
+  - Format choice: `Audio_Only` if offered, else the lowest video rendition (pipeline step 1). Either way, the audio is copied into `.m4a` with ffmpeg (`-c:a copy`), probed (`probe_audio`), and fully decoded (`decode_check_audio`) before publishing.
+  - `check_disk` runs before any download. Need = 2 × the estimated download (download plus remuxed copy) + 16 kHz PCM for ASR + 64 MB for chat, plus a 5 GB reserve. Otherwise it fails with `disk_space` and no retry.
+  - Chat: the `ChatSource` protocol with `TwitchGqlChat`. Any network or format problem, a page with no cursor, the 50 000-page cap or the 30-minute cap raises `ChatUnavailable`. Cancelling raises `Cancelled`, not "unavailable".
+  - yt-dlp errors: 429, 5xx, timeouts and connection errors are transient (retried up to twice). Everything else (missing VOD, sub-only) waits for you.
+- **`app/ingest_stage.py`**
+  - `request_ingest` validates the URL before writing any row (T14). It then creates the `vods` row (`importing`) and the `ingest:{vod_id}` job, and reuses a VOD for the same URL that is importing or ready.
+  - `IngestStage` writes everything into `tmp/{job_id}/`. Audio shorter than the metadata duration by more than 12 s fails as `audio_incomplete` (transient). Files are fsynced, then renamed into `media/{vod}/audio/{asset}.m4a` and `media/{vod}/chat/{asset}.json`. Asset rows and `vods.state = ready` commit with the job's success.
+  - `vods.duration_ms` comes from the probed audio.
+  - Chat JSON holds `{t_ms, text}` per message, in VOD time. Usernames are not stored.
+- **`app/jobs.py`**: `end_ingest` sets the VOD to `failed` when ingest fails, is cancelled or is interrupted, but not while a retry is queued. A manual retry sets it back to `importing`. Cancelling a pending ingest also fails the VOD.
+- **`app/worker.py`**: `ingest` is now a default stage. On startup the worker deletes `media/*/audio|chat/ast_*` files that have no asset row (a crash between the rename and the commit).
+- **Tests**
+  - `tests/unit/test_ingest_url.py`: T14 URL cases, rejection before any VOD or job row exists, the redirect and resolve checks, the locked-down argv, live status, error classification, format choice, the disk check, and chat paging and failures with a fake transport.
+  - `tests/integration/test_ingest.py` runs the real worker with fake yt-dlp and fake chat, and real ffmpeg on generated 3 s files:
+    - audio-only download with chat,
+    - **T15**: chat fails, the job succeeds, the VOD is ready, there is no chat asset, and chat is marked unavailable with the reason,
+    - fallback to the lowest video rendition,
+    - **T14**: an off-list resolved URL fails with `url_rejected` with no download and no chat call,
+    - the disk check fails before download,
+    - a transient retry keeps the VOD `importing`,
+    - truncated audio and corrupt audio,
+    - a live VOD,
+    - retry and cancel,
+    - the orphan-file cleanup.
+  - Full backend suite: 341 passed.
+- **Not checked**: no render or UI change, so verify-render and screenshots were not needed.
+- **Review subagent.** Fixed:
+  - no decode check before publishing,
+  - a missing `live_status` (yt-dlp leaves it unset on a finished VOD with no thumbnail) was treated as live,
+  - a 1 % duration tolerance, about 2.4 min on a 4 h VOD (now 12 s), and `duration_ms` taken from yt-dlp instead of the probe,
+  - `/videos/0042` and `/videos/42` were treated as different VODs.
+
+  It also noted that `check_resolved` cannot see real HTTP redirects. The `twitch:vod` extractor uses Twitch's API rather than following the page URL, so the main guard against going off the list is the canonical URL plus `--use-extractors twitch:vod`. I updated the docstring to say so.
+- **Uncertain**
+  - Nothing was run against live Twitch in this run; CI never calls it. Real yt-dlp output (Audio_Only extension and codec, `live_status`) is assumed from W1-X1.
+  - The GraphQL chat endpoint is unofficial. Twitch's integrity checks may block it. In that case every VOD gets "chat unavailable", which T15 allows. W2-G will show which happens.
+  - Media fragments come from Twitch's CDN hosts, not twitch.tv. The allowlist covers the source URL only.
+  - Import-path ingest (component contract "URL or import path") is not built; this task covers only the URL. Nothing chains after ingest yet: queueing manual-mode jobs belongs to W2-M1.
