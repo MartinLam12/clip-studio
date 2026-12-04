@@ -9,57 +9,22 @@ A render that is not ``ready`` is never served.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 
 from sqlmodel import Session
 
-from app import jobs, proc, renderer
+from app import export, jobs, proc, renderer
+from app.files import fsync_dir as _fsync_dir
+from app.files import resolve_data_path as resolve_asset_path
+from app.files import sha256_file, write_synced  # noqa: F401  (re-exported for callers and tests)
 from app.jobs import Outcome
 from app.models import Asset, Clip, ClipSpecRow, Job, Render, new_id, now_ms
 from app.schemas import ClipSpec
 from app.worker import JobContext, JobError
 
 SOURCE_KINDS = ("source", "section")
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def resolve_asset_path(data_dir: Path, relative_path: str) -> Path:
-    """An asset's file, refusing anything that would leave the data dir."""
-    rel = PurePosixPath(relative_path)
-    if rel.is_absolute() or ".." in rel.parts or not rel.parts:
-        raise JobError("asset_path", f"asset path {relative_path!r} is not a plain relative path")
-    path = (data_dir / rel).resolve()
-    if not path.is_relative_to(data_dir.resolve()):
-        raise JobError("asset_path", f"asset path {relative_path!r} leaves the data folder")
-    return path
-
-
-def write_synced(path: Path, content: str) -> None:
-    """Write via a partial name, fsync, rename."""
-    partial = path.with_name(path.name + ".partial")
-    with open(partial, "w") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(partial, path)
-
-
-def _fsync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 class RenderStage:
@@ -128,6 +93,11 @@ class RenderStage:
                 clip.ready_render_id = render_id
                 clip.status = "ready"
                 s.add(clip)
+                if r.kind == "final":
+                    # Each clip publishes as soon as it is ready: the export
+                    # row and its job commit with the ready render.
+                    s.flush()
+                    export.request_export(s, render_id, commit=False)
 
         return Outcome(apply=apply)
 

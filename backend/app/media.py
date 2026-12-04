@@ -18,6 +18,10 @@ class ProbeError(RuntimeError):
     """ffprobe failed or the file has no usable video stream."""
 
 
+class ProbeTimeout(ProbeError):
+    """ffprobe did not finish in time (worth retrying; the file may be fine)."""
+
+
 @dataclass(frozen=True, slots=True)
 class MediaInfo:
     width: int  # coded size of the first video stream
@@ -70,7 +74,7 @@ def probe(path: Path, *, count_frames: bool = False, timeout_s: float = PROBE_TI
     try:
         res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired as e:
-        raise ProbeError(f"ffprobe timed out after {timeout_s} s on {path}") from e
+        raise ProbeTimeout(f"ffprobe timed out after {timeout_s} s on {path}") from e
     if res.returncode != 0:
         raise ProbeError(f"ffprobe failed on {path}: {res.stderr.strip()[-500:]}")
     data = json.loads(res.stdout or "{}")

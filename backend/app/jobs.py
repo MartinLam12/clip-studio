@@ -22,7 +22,7 @@ from sqlalchemy import text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import Session, select
 
-from app.models import JOB_FINAL, Clip, ClipSpecRow, Job, Render, new_id, now_ms
+from app.models import JOB_FINAL, Clip, ClipSpecRow, Export, Job, Render, new_id, now_ms
 from app.schemas import ClipSpec
 
 MAX_ATTEMPTS = 3  # first run + at most 2 automatic retries
@@ -163,6 +163,12 @@ def _insert_retry(session: Session, job: Job, *, not_before: int = 0) -> int:
         if old is not None:
             session.add(Render(id=new_id("rnd"), clip_id=old.clip_id, spec_revision=old.spec_revision,
                                kind=old.kind, job_id=job_id, status="pending"))
+    elif job.stage == "export":
+        # One export row per render (unique render_id): the retry reuses it.
+        exp = export_for_job(session, job)
+        if exp is not None and exp.status != "ready":
+            exp.status = "pending"
+            session.add(exp)
     return job_id
 
 
@@ -199,6 +205,8 @@ def request_cancel(session: Session, job_id: int) -> str:
             raise KeyError(job_id)
         if job.stage == "render" and job.status == "cancelled":
             end_render(session, job, "cancelled")
+        elif job.stage == "export" and job.status == "cancelled":
+            end_export(session, job, "cancelled")
         session.commit()
     except BaseException:
         session.rollback()
@@ -253,6 +261,51 @@ def _set_clip_after_render(session: Session, clip_id: str, revision: int, status
 def render_for_job(session: Session, job_id: int) -> Render | None:
     """The render row a render job works on (created with the job, or with its retry)."""
     return session.exec(select(Render).where(Render.job_id == job_id)).first()
+
+
+# Exports ------------------------------------------------------------------
+
+EXPORT_KEY_PREFIX = "export:"
+
+
+def export_run_key(render_id: str) -> str:
+    return f"{EXPORT_KEY_PREFIX}{render_id}"
+
+
+def export_for_job(session: Session, job: Job) -> Export | None:
+    """The export row an export job (or its retry) works on, found via its run_key."""
+    base = _base_key(job.run_key)
+    if not base.startswith(EXPORT_KEY_PREFIX):
+        return None
+    render_id = base[len(EXPORT_KEY_PREFIX):]
+    return session.exec(select(Export).where(Export.render_id == render_id)).first()
+
+
+def latest_export_job(session: Session, render_id: str) -> Job | None:
+    """The newest attempt of a render's export job (first run or any retry)."""
+    key = export_run_key(render_id)
+    return session.exec(select(Job).where((Job.run_key == key) | Job.run_key.startswith(f"{key}#retry", autoescape=True))
+                        .order_by(Job.attempt.desc(), Job.id.desc())).first()
+
+
+def requeue_export(session: Session, job: Job) -> int:
+    """Queue a new attempt of a finished, unsuccessful export job (cancelled too). No commit."""
+    if job.status not in ("failed", "interrupted", "cancelled"):
+        raise JobStateError(f"job {job.id} is {job.status}; nothing to requeue")
+    return _insert_retry(session, job)
+
+
+def end_export(session: Session, job: Job, status: str) -> None:
+    """Keep the export row in step with an export job that did not succeed.
+
+    "retrying": the retry row reuses this export row, which is already back to
+    pending. A ready export is never changed.
+    """
+    exp = export_for_job(session, job)
+    if exp is None or exp.status == "ready" or status == "retrying":
+        return
+    exp.status = "cancelled" if status == "cancelled" else "failed"
+    session.add(exp)
 
 
 # Spec revisions -----------------------------------------------------------

@@ -6,7 +6,8 @@ docs/SPEC.md "Jobs, storage and caching > Worker loop":
 * Startup: stops process groups a dead worker left behind (only if the
   recorded leader is still the same process), marks every ``running`` job
   ``interrupted`` (with its render row), deletes orphan ``tmp/{job_id}/``
-  folders and render folders that were published but never got a ready row.
+  folders, and render or outbox folders that were published but never got a
+  ready row.
 * Loop: claim one due pending job, run its stage with a heartbeat every 10 s
   (also during subprocess waits), commit the outcome. No job: sleep 1 s.
 * A running job's ``cancel_requested`` is seen on the next heartbeat and
@@ -33,7 +34,7 @@ from sqlmodel import Session, select
 
 from app import db, jobs, proc
 from app.jobs import Outcome
-from app.models import Job, Render
+from app.models import Export, Job, Render
 
 log = logging.getLogger("clipstudio.worker")
 
@@ -85,9 +86,10 @@ class Stage(Protocol):
 
 
 def default_stages() -> dict[str, Stage]:
+    from app.export import ExportStage
     from app.render_stage import RenderStage
 
-    return {"render": RenderStage()}
+    return {"render": RenderStage(), "export": ExportStage()}
 
 
 class Worker:
@@ -159,6 +161,7 @@ class Worker:
         for d in self._job_tmp_dirs():
             shutil.rmtree(d, ignore_errors=True)
         self._remove_unrecorded_renders()
+        self._remove_unrecorded_exports()
         if interrupted:
             log.warning("marked interrupted: jobs %s", interrupted)
         return interrupted
@@ -186,6 +189,21 @@ class Worker:
         for folder in folders:
             if folder.name not in ready:
                 log.warning("removing render folder with no ready row: %s", folder.relative_to(self.data_dir))
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def _remove_unrecorded_exports(self) -> None:
+        """Delete outbox/exp_* folders published by a worker that died before committing them ready."""
+        outbox = self.data_dir / "outbox"
+        if not outbox.is_dir():
+            return
+        folders = [p for p in outbox.glob("exp_*") if p.is_dir()]
+        if not folders:
+            return
+        with db.session(self.engine) as s:
+            ready = set(s.exec(select(Export.id).where(Export.status == "ready")).all())
+        for folder in folders:
+            if folder.name not in ready:
+                log.warning("removing outbox folder with no ready export: %s", folder.relative_to(self.data_dir))
                 shutil.rmtree(folder, ignore_errors=True)
 
     def _on_end(self, session: Session, job: Job, status: str) -> None:
