@@ -5,6 +5,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 ## Spec proposals
 
 - (W1-J1) "Data model > assets" lists kinds audio, chat, words, signals, source, section, font, but `renders.asset_id` must point at an asset for the rendered MP4. Proposal: add kind `render`. Built that way for now.
+- (W1-E1) "State transitions" gives exports pending → running → ready / failed / cancelled, but `exports.render_id` is unique, so a retry has to reuse the row: built as failed/cancelled/interrupted → pending on retry (an interrupted export job leaves the export `failed`). Proposal: add "failed / cancelled → pending on retry" to the export row of the table.
 - (W1-J1) `clips.ready_render_id` and `renders.clip_id` reference each other. SQLite cannot add the second foreign key later with ALTER TABLE, so `ready_render_id` has no FK; code only sets it to a ready render of the same clip. Proposal: say so in the spec, or drop the column and derive it.
 
 ## 2026-12-03 W1-X1
@@ -96,3 +97,48 @@ Database, migration, job queue and worker. New: `app/models.py`, `app/db.py`, `a
   - If recording a result fails (DB busy for more than 5 s), the job stays `running` until the next worker start marks it interrupted.
   - The cancel-just-before-publish path has no test of its own.
   - Generation states are not derived yet; that is W3-F1.
+
+## 2026-12-03 W1-E1
+
+Export: a ready render becomes `data/outbox/{export_id}/` with `clip.mp4`, `metadata.txt` and `manifest.json`. New: `app/export.py`, `app/files.py` (hash, fsync and path helpers, moved out of `render_stage.py`, which still re-exports them). Changed: `render_stage.py`, `jobs.py`, `worker.py`, `media.py`.
+
+- **Trigger.** When a final render becomes the clip's ready render, the same commit adds the export row (pending) and an `export` job (`run_key export:{render_id}`). A render of an older revision is not exported.
+- **`request_export(session, render_id)`.** Creates at most one export per render (unique `render_id`; a concurrent insert falls back to the existing row).
+  - A ready, pending or running export is returned unchanged, with no new job: repeat export returns the same export.
+  - A failed or cancelled export keeps its row and ID and gets a new job attempt.
+  - A render that is not ready, or is a preview, is refused (`ExportStateError`) and nothing is written.
+- **Export stage.**
+  - Checks the render is ready, its asset is a ready `render` asset, and the file size matches the row.
+  - Copies the file into `tmp/{job_id}/export/` and re-hashes the copy against the asset's SHA-256.
+  - Probes and decodes it: codec, 1080×1920, 30 fps, and a decoded frame count equal to the render manifest's.
+  - Writes `metadata.txt` (title, credit, hashtags, description) and `manifest.json` with the export, render, clip, generation and VOD IDs, the pinned spec revision and content hash, the preset, the source pin, credit, title, description, hashtags, clip warnings, and each file's SHA-256 and size.
+  - Fsyncs, checks cancel one last time, renames into `outbox/` and fsyncs the parent. The export is then committed ready together with the job's success.
+- **Publish wins.** If an earlier attempt published the folder but its commit failed (for example, the DB was busy), the retry takes over that folder once its manifest IDs and file hashes check out. Anything else at that path is removed and rebuilt.
+- **Other changes.**
+  - Worker startup removes `outbox/exp_*` folders that have no ready export row.
+  - The export row follows its job: failed, cancelled and interrupted jobs mark it `failed` or `cancelled`, and a retry sets it back to `pending`.
+  - An ffprobe timeout is now `ProbeTimeout` (a `ProbeError` subclass); export treats it as transient.
+- **Tests.** 173 backend tests pass, about 50 s. `tests/integration/test_export.py` has 10 tests:
+  - T13: manifest revision, credit, and SHA-256 equal to the outbox file and the render asset; probe of the outbox clip (60 frames); exact `metadata.txt`; a repeat request returns the same ID with no new row, job or folder, and the files are untouched.
+  - Failures: a corrupted render (same size) fails with `export_mismatch` and publishes nothing; a manual retry reuses the export ID. A frame-count mismatch fails the decode check (`export_invalid`).
+  - Revisions: only the current revision is exported.
+  - Cancel: a pending job is cancelled, then requeued by a repeat request. Cancel while running publishes nothing.
+  - Crash and commit failure: a crash after publish is cleaned up on restart, and the retry then succeeds. A published folder whose commit failed is adopted by the retry, with the files unchanged.
+  - Refusals: a render that is not ready, and an unknown render.
+  - Empty meta.
+- **Not run.** verify-render: the renderer's output is unchanged, and the tests probe the exported clip. No UI changes, so no screenshots.
+- **Review subagent.** Fixed:
+  - A published folder whose commit failed made every retry fail with `export_exists`; the retry now adopts it.
+  - Failed or cancelled exports could not be redone; a repeat request now requeues them.
+  - A probe timeout was a permanent error.
+  - Tests did not reach the decode check or cancel while running.
+
+  Not changed:
+  - Copy, fsync and disk errors stay non-transient. The spec says disk-full waits for you, and an `OSError` doesn't reliably tell a temporary error from disk-full.
+  - "Interrupted" maps to `failed` on the export row, because the spec has no interrupted export state.
+  - A ready export whose folder was deleted by hand still reads `ready`. Startup reconciliation of missing files is a wider "mark assets whose file is missing" job that nothing does yet, for renders either.
+- **Uncertain.**
+  - The export's ffprobe decode check runs via `subprocess.run` rather than the job's process group, so cancel cannot stop it mid-probe. It is bounded by the probe timeout.
+  - The `IntegrityError` path for two concurrent `request_export` calls has no test.
+  - Nothing is added for the "gallery entry" yet. The clip's `ready_render_id` is still set at render time, and the gallery is W2-U1.
+  - The outbox clip is a full copy, so disk use is doubled per clip. A hardlink would save space but ties the outbox file to the render's inode.
