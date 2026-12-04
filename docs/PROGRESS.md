@@ -4,7 +4,8 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 
 ## Spec proposals
 
-(none yet)
+- (W1-J1) "Data model > assets" lists kinds audio, chat, words, signals, source, section, font, but `renders.asset_id` must point at an asset for the rendered MP4. Proposal: add kind `render`. Built that way for now.
+- (W1-J1) `clips.ready_render_id` and `renders.clip_id` reference each other. SQLite cannot add the second foreign key later with ALTER TABLE, so `ready_render_id` has no FK; code only sets it to a ready render of the same clip. Proposal: say so in the spec, or drop the column and derive it.
 
 ## 2026-12-03 W1-X1
 
@@ -42,3 +43,56 @@ Renderer `backend/app/renderer.py` (+ `probe()` in `backend/app/media.py`).
 - verify-render (on `facecam_layout.mp4` 0–10 s): all three presets h264+aac, 1080×1920, 30 fps, 300 frames. Frames looked at: `tmp/frames/{stacked-facecam,talking-head,safe-fit-blur}/f10.png, f50.png, f90.png` and `sheet.png`. Stacked: smptebars facecam fills 0–730, gameplay 730–1920, no gap row. Talking-head: centred 9:16 crop fills the frame. Safe-fit: sharp 1080×608 strip at y=656 over blurred, darkened fill; no flat bars. testsrc2's burned-in clock reads 1.000/5.000/9.000 s at 10/50/90%. Flash + beep (segment 2–5 s): flash at frame 30 (1.000 s), beep onset 1.000 s, 0 ms apart. Captions/hook checks skipped: not in this task (and this ffmpeg lacks libass, see W1-F1).
 - Review subagent: fixed end-of-file check (now video-stream end, not container end), odd overlay offsets (now even), cleanup that could delete an older command.json, missing work_dir fsync; added audio-length, blur and exact `-t` assertions. Not changed: a segment may start up to half a frame before the first video frame (video then lags audio ≤ 16.7 ms, within the one-frame budget).
 - Uncertain: `source_gain_db` runs before single-pass loudnorm, so with `normalize: true` it has almost no effect; the spec doesn't say how the two interact. Loudness of the output (−14 LUFS / −1 dBTP) is not measured by any test yet; single-pass loudnorm on short clips may miss the target. Section files from yt-dlp were not rendered (only a simulated shifted-pts file).
+
+## 2026-12-03 W1-R2 skipped: tagged [needs-human]
+
+This machine's ffmpeg (8.1.2, Homebrew) has no libass or freetype: `ffmpeg -filters` lists neither `subtitles`/`ass` nor `drawtext` (also noted under W1-F1). W1-R2 must burn ASS captions and pass verify-render, which needs that filter. Installing another ffmpeg would download something no task names, so I tagged the task with the fix (`brew install ffmpeg-full` or any build where `ffmpeg -filters` lists `subtitles`) and took W1-J1. Nothing was tried three times; this is an environment prerequisite, not a code problem.
+
+## 2026-12-03 W1-J1
+
+Database, migration, job queue and worker. New: `app/models.py`, `app/db.py`, `app/jobs.py`, `app/worker.py`, `app/proc.py`, `app/render_stage.py`, `migrations/` (Alembic, revision 0001). Dependencies added: sqlmodel 0.0.50 (SQLAlchemy 2.1), alembic 1.20. README updated.
+
+- Tables: all 12 from "Data model", with the listed unique keys and indexes. Times are integer ms since the epoch; JSON columns are TEXT; entity IDs are prefixed strings, job IDs integers. The migration seeds the three presets (version 1, recipe from "Layout and visual style > Presets"). A test checks that the migration and the models agree (alembic `compare_metadata` is empty).
+- Every connection: WAL, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`. SQLite here is 3.45.3 (≥ 3.35 for `RETURNING`).
+- Queue (`app/jobs.py`): the spec's claim query (tie-break on `id` added). `succeed` applies the stage's artifact rows, marks the job succeeded and inserts next jobs in one transaction; duplicate `run_key` is skipped. A retry is a new row, `attempt + 1`, `run_key` `<base>#retry<n>`. Transient errors retry automatically at most twice (30 s, then 120 s). A finished job never changes status again. Manual retry is allowed for failed or interrupted jobs only. `add_spec_revision` validates the ClipSpec before writing anything; the server assigns `revision`. It then writes the spec row, a pending render and its job in one transaction.
+- Worker (`python -m app.worker`):
+  - Takes a `flock` on `data/worker.lock`; a second worker exits with code 1.
+  - Migrates the database on start.
+  - Startup recovery: stops the process group a dead worker left. That happens only for `running` jobs, and only if the group leader's `ps lstart` still matches the one recorded in `tmp/{job_id}/pgid`. Then it marks `running` jobs interrupted, together with their render rows (failed) and clips. It deletes `tmp/<digits>/` folders; other folders under tmp/ are left alone. It also deletes `media/*/clips/*/*/rnd_*` folders that have no ready render row.
+  - Loop: claim → heartbeat thread (10 s, runs during subprocess waits) → stage → record. The loop catches its own errors and backs off.
+  - Cancel: a pending job is cancelled at once. For a running job, the flag is read on the next heartbeat and the process group gets TERM, then KILL after 5 s. Cancel is also checked just before publish; once the folder has been renamed into place, the publish wins.
+- Render stage: checks the source asset (kind source/section, state ready, SHA-256 equals the spec's pin, size equals the row, path stays inside data/). It renders into `tmp/{job_id}/render/`, writes `manifest.json` (fsynced), renames the folder to `media/{vod}/clips/{clip}/{rev}/{render_id}/` and fsyncs the parent. Then one commit stores the render asset row, sets the render to ready and sets the clip's `ready_render_id`, but only if the render's revision is still current.
+- Renderer change: ffmpeg now runs through `app.proc.run`, in its own process group, with cancel and timeout. `command.json` is fsynced. The output and filter graph are unchanged.
+- Tests (163 pass, about 45 s):
+  - `tests/unit/test_db.py` (5): migration matches the models, pragmas, presets, FK enforcement.
+  - `tests/unit/test_jobs.py` (27):
+    - T10: a real two-connection race on one job, plus 4 claimers on 20 jobs with no job shared.
+    - Claim order and due time; success and rollback atomicity; a success is never overwritten.
+    - Retry schedule: 30 s, then 120 s, then stop.
+    - Cancel; render retry rows.
+    - T03 no-job check: 7 invalid specs leave no job, spec or render row.
+  - `tests/unit/test_worker.py` (16):
+    - T11: a running job is marked interrupted on restart and its temp folder is deleted; the retry succeeds and the old row stays interrupted.
+    - Lock, both in-process and as a second process.
+    - Heartbeat moves during subprocess waits.
+    - Cancel kills a grandchild process.
+    - Recorded groups: a group whose ID was reused, or whose job is not running, is never signalled.
+    - Unrecorded render folders are removed.
+    - The loop survives a DB error.
+  - `tests/integration/test_worker_render.py` (2), T12: a real `python -m app.worker` process is SIGKILLed while ffmpeg writes `video.partial.mp4`. Afterwards there is no `video.mp4` under media/, no render asset and no ready row; ffmpeg outlives the worker. The restart stops that group, and the retry renders 900 frames into the right folder with a matching SHA-256 and manifest. A second test: a SHA-256 mismatch fails as `asset_mismatch` and publishes nothing. The worker and jobs tests were run 5 times in a row with no flakes.
+- Not run: verify-render. The renderer's output is unchanged, and the render tests plus T12 probe real output. No UI changes, so no screenshots.
+- Review subagent: fixed all six points:
+  - cancel after ffmpeg could still publish;
+  - startup could signal a reused process-group ID;
+  - one DB error stopped the loop;
+  - published folders without a row were never cleaned up;
+  - manifest and command files were not fsynced;
+  - retry accepted cancelled jobs, and render rows for automatic retries were created too late, which could leave a clip stuck in `rendering`.
+
+  Also added an inverted-segment T03 case.
+- Uncertain:
+  - The source is checked by size, not re-hashed, before each render (hashing a 10 GB source on every render seemed too slow). The pin is still checked against the asset row's SHA-256.
+  - `ps lstart` has 1 s resolution, so a process-group ID reused within the same second would still be signalled.
+  - If recording a result fails (DB busy for more than 5 s), the job stays `running` until the next worker start marks it interrupted.
+  - The cancel-just-before-publish path has no test of its own.
+  - Generation states are not derived yet; that is W3-F1.
