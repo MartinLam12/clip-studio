@@ -1,0 +1,181 @@
+"""ASR behind one interface (docs/SPEC.md "Component contracts > Transcribe").
+
+No backend is chosen yet (W2-A2, after the W2-A1 benchmark). This module holds
+the contract every backend adapter follows, plus a fake adapter for tests.
+
+Contract
+--------
+* Input: a 16 kHz mono PCM WAV of one audio window, and its duration.
+* Output: an :class:`AsrResult` with word times in milliseconds *relative to the
+  start of that file*. Mapping to VOD time is the caller's job (W2-A2, T16).
+* ``words == ()`` means the backend ran and found no speech (confirmed silence).
+  Any failure raises :class:`AsrError` instead. The two must never be confused:
+  silence renders without captions silently, failure renders without captions
+  *with a warning* (T19).
+* Cancel raises :class:`app.proc.Cancelled`.
+
+Real adapters turn their raw output into words with :func:`normalize_words`, so
+every backend's words are trimmed, finite, inside the file, ordered and
+non-overlapping.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.proc import Cancelled
+
+
+class AsrError(Exception):
+    """The backend failed. Distinct from an empty result, which means no speech."""
+
+
+class AsrWord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    text: str = Field(min_length=1)
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+    prob: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _strip(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def _ordered(self) -> AsrWord:
+        if self.end_ms < self.start_ms:
+            raise ValueError("end_ms is before start_ms")
+        return self
+
+
+class AsrResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    words: tuple[AsrWord, ...]
+    backend: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    backend_version: str | None = None
+    language: str | None = None
+
+    @model_validator(mode="after")
+    def _sorted(self) -> AsrResult:
+        for prev, cur in zip(self.words, self.words[1:]):
+            if cur.start_ms < prev.end_ms:
+                raise ValueError("words must be ordered and must not overlap")
+        return self
+
+    def cache_identity(self) -> dict[str, str | None]:
+        """The parts of an ASR cache key that come from the backend (SPEC "Cache keys")."""
+        return {
+            "backend": self.backend,
+            "model": self.model,
+            "backend_version": self.backend_version,
+            "language": self.language,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RawWord:
+    """A word as a backend reports it: seconds from the file start, maybe junk."""
+
+    text: str
+    start_s: float
+    end_s: float
+    prob: float | None = None
+
+
+def _finite(x: object) -> bool:
+    return isinstance(x, (int, float)) and math.isfinite(x)
+
+
+def normalize_words(raw: Iterable[RawWord], *, duration_ms: int) -> list[AsrWord]:
+    """Clean a backend's raw words into a valid, ordered, in-file word list.
+
+    Drops words with empty text, non-finite times, or that lie wholly outside
+    ``[0, duration_ms)``. Clamps the rest into the file, turns an inverted word
+    into a zero-length one, and pushes a word that starts before the previous
+    one ends to that end. A probability outside [0, 1] becomes None.
+    Raw words are taken in the order given (backends emit them in time order).
+    """
+    out: list[AsrWord] = []
+    prev_end = 0
+    for r in raw:
+        text = r.text.strip() if isinstance(r.text, str) else ""
+        if not text or not _finite(r.start_s) or not _finite(r.end_s):
+            continue
+        start = round(r.start_s * 1000)
+        end = round(r.end_s * 1000)
+        if start >= duration_ms or end < 0:
+            continue
+        start = max(start, 0, prev_end)
+        end = min(max(end, start), duration_ms)
+        start = min(start, end)
+        prob = r.prob if _finite(r.prob) and 0.0 <= r.prob <= 1.0 else None  # type: ignore[operator]
+        out.append(AsrWord(text=text, start_ms=start, end_ms=end, prob=prob))
+        prev_end = end
+    return out
+
+
+@runtime_checkable
+class AsrBackend(Protocol):
+    name: str
+    model: str
+
+    def transcribe(
+        self,
+        wav_path: Path,
+        *,
+        duration_ms: int,
+        language: str | None = None,
+        cancel: threading.Event | None = None,
+    ) -> AsrResult:
+        """Transcribe one 16 kHz mono WAV. See the module docstring for the contract."""
+        ...
+
+
+Script = Sequence[AsrWord] | Callable[[Path, int], Sequence[RawWord]]
+
+
+class FakeAsr:
+    """Test adapter: returns scripted words, or fails, without running a model.
+
+    ``script`` is either a fixed list of :class:`AsrWord` (file-relative ms) or
+    a callable ``(wav_path, duration_ms) -> [RawWord]`` that goes through
+    :func:`normalize_words` like a real backend would.
+    """
+
+    name = "fake"
+
+    def __init__(self, script: Script = (), *, fail: str | None = None, model: str = "fake-1") -> None:
+        self.model = model
+        self._script = script
+        self._fail = fail
+        self.calls: list[tuple[Path, int, str | None]] = []
+
+    def transcribe(
+        self,
+        wav_path: Path,
+        *,
+        duration_ms: int,
+        language: str | None = None,
+        cancel: threading.Event | None = None,
+    ) -> AsrResult:
+        self.calls.append((wav_path, duration_ms, language))
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("asr cancelled")
+        if self._fail is not None:
+            raise AsrError(self._fail)
+        if callable(self._script):
+            words = normalize_words(self._script(wav_path, duration_ms), duration_ms=duration_ms)
+        else:
+            words = list(self._script)
+        return AsrResult(words=tuple(words), backend=self.name, model=self.model, language=language)
