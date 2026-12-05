@@ -7,12 +7,19 @@ step 4 with your intervals:
     ingest (per VOD) -> transcribe (per generation) -> package (per clip)
     -> render (per clip) -> export (per clip)
 
+Auto mode (Week 3) runs steps 2-5 in one ``analyze`` job per generation
+(:mod:`app.analyze_stage`). It freezes the selection and fans out one clip
+and one ``package`` job per selected candidate:
+
+    ingest -> analyze (per generation) -> package -> render -> export
+
 * ``create_generation`` validates everything first; a rejected request
   creates no row and no job. The ``Idempotency-Key`` is the generation's
   unique ``request_key``: the same key with the same payload returns the same
   generation, with a different payload it is rejected (409).
-* Clip order is the order of the intervals in the request; it is stored in
-  ``selection_json`` (selection lives on the generation, not on candidates).
+* Manual clip order is the order of the intervals in the request; auto order
+  is the selection rank. Both live in ``selection_json`` (selection lives on
+  the generation, not on candidates).
 * The generation's state is derived from its clips (``derive_state``) and
   stored by ``refresh_state`` whenever a stage changes a clip.
 """
@@ -29,6 +36,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app import jobs, media
+from app.analysis.score import DEFAULT_THRESHOLD, DEFAULT_WEIGHTS
+from app.analysis.signals import DEFAULT_CHAT_LAG_MS, MAX_CHAT_LAG_MS
 from app.jobs import NewJob
 from app.models import Candidate, Clip, Export, Generation, Job, Render, StreamerProfile, Vod, new_id, now_ms
 from app.schemas import MAX_HOOK_TEXT
@@ -43,7 +52,7 @@ MAX_KEY_LEN = 200
 FINAL_STATES = ("completed", "partial", "empty", "failed", "cancelled")
 VIDEO_OK = ("ready", "needs_attention")
 CLIP_DONE = ("ready", "needs_attention", "failed", "cancelled")
-STAGE_ORDER = ("ingest", "transcribe", "package", "render", "export")
+STAGE_ORDER = ("ingest", "analyze", "transcribe", "package", "render", "export")
 
 
 class RequestError(Exception):
@@ -80,8 +89,26 @@ class IntervalIn(_Strict):
         return self
 
 
+MAX_WEIGHT = 100.0
+MAX_THRESHOLD = 10.0
+
+
+class WeightsIn(_Strict):
+    """Signal weights for fusion (docs/SPEC.md "Moment scoring > Fuse"). A signal left out has weight 0."""
+
+    audio: Annotated[float, Field(ge=0, le=MAX_WEIGHT)] = 0.0
+    chat: Annotated[float, Field(ge=0, le=MAX_WEIGHT)] = 0.0
+
+
 class OverridesIn(_Strict):
     profile_id: Annotated[str, StringConstraints(max_length=64)] | None = None
+    # Auto mode only (docs/SPEC.md "Cache keys": chat lag, weights, threshold).
+    weights: WeightsIn | None = None
+    chat_lag_ms: Annotated[int, Field(ge=0, le=MAX_CHAT_LAG_MS, multiple_of=5_000)] | None = None
+    threshold: Annotated[float, Field(ge=-MAX_THRESHOLD, le=MAX_THRESHOLD)] | None = None
+
+    def has_analysis(self) -> bool:
+        return self.weights is not None or self.chat_lag_ms is not None or self.threshold is not None
 
 
 class GenerationIn(_Strict):
@@ -109,8 +136,6 @@ def check_key(key: str | None) -> str:
 
 
 def _validate(session: Session, body: GenerationIn) -> tuple[media.TwitchVod, StreamerProfile | None]:
-    if body.mode == "auto":
-        raise RequestError(422, "mode_unavailable", "auto mode is not built yet (Week 3); use mode 'manual'")
     if body.import_path is not None:
         raise RequestError(422, "import_unavailable", "local imports are not supported yet; send a source_url")
     if body.source_url is None:
@@ -118,8 +143,12 @@ def _validate(session: Session, body: GenerationIn) -> tuple[media.TwitchVod, St
     if not body.permission_confirmed:
         raise RequestError(422, "permission_required",
                            "confirm you have permission to clip this VOD (permission_confirmed: true)")
-    if not body.intervals:
+    if body.mode == "manual" and not body.intervals:
         raise RequestError(422, "intervals_required", "manual mode needs at least one interval")
+    if body.mode == "auto" and body.intervals:
+        raise RequestError(422, "intervals_not_allowed", "auto mode picks its own moments; send no intervals")
+    if body.mode == "manual" and body.overrides is not None and body.overrides.has_analysis():
+        raise RequestError(422, "overrides_auto_only", "weights, chat_lag_ms and threshold apply to auto mode only")
     try:
         vod_url = media.parse_twitch_vod_url(body.source_url)
     except media.UrlRejected as e:
@@ -150,8 +179,26 @@ def package_run_key(clip_id: str) -> str:
     return f"package:{clip_id}"
 
 
-def _transcribe_job(gen: Generation) -> NewJob:
+def analyze_run_key(generation_id: str) -> str:
+    return f"analyze:{generation_id}"
+
+
+def first_job(gen: Generation) -> NewJob:
+    """The job that starts a generation once its VOD is ready: analysis (auto) or transcription (manual)."""
+    if gen.mode == "auto":
+        return NewJob(stage="analyze", run_key=analyze_run_key(gen.id), generation_id=gen.id, vod_id=gen.vod_id)
     return NewJob(stage="transcribe", run_key=transcribe_run_key(gen.id), generation_id=gen.id, vod_id=gen.vod_id)
+
+
+def analysis_settings(body: GenerationIn) -> dict[str, Any]:
+    """What an auto generation's analysis runs with, defaults filled in (stored on the generation)."""
+    o = body.overrides
+    weights = o.weights.model_dump() if o is not None and o.weights is not None else dict(DEFAULT_WEIGHTS)
+    return {
+        "weights": {k: float(v) for k, v in weights.items()},
+        "chat_lag_ms": o.chat_lag_ms if o is not None and o.chat_lag_ms is not None else DEFAULT_CHAT_LAG_MS,
+        "threshold": float(o.threshold) if o is not None and o.threshold is not None else DEFAULT_THRESHOLD,
+    }
 
 
 def create_generation(session: Session, body: GenerationIn, key: str | None) -> Created:
@@ -180,9 +227,12 @@ def create_generation(session: Session, body: GenerationIn, key: str | None) -> 
         if profile is not None and vod.profile_id is None:
             vod.profile_id = profile.id
             session.add(vod)
+        gen_settings: dict[str, Any] = {"profile_id": profile.id if profile else None}
+        if body.mode == "auto":
+            gen_settings["analysis"] = analysis_settings(body)
         gen = Generation(id=new_id("gen"), vod_id=vod.id, mode=body.mode, request_key=key, request_hash=req_hash,
-                         settings_json=json.dumps({"profile_id": profile.id if profile else None}, sort_keys=True),
-                         state="queued")
+                         settings_json=json.dumps(gen_settings, sort_keys=True), state="queued",
+                         analysis_revision=vod.analysis_revision)
         session.add(gen)
         session.flush()
         selection = []
@@ -195,7 +245,7 @@ def create_generation(session: Session, body: GenerationIn, key: str | None) -> 
             session.add(clip)
             selection.append({"rank": rank, "clip_id": clip.id, "candidate_id": cand.id,
                               "start_ms": iv.start_ms, "end_ms": iv.end_ms, "hook_text": iv.hook_text})
-        gen.selection_json = json.dumps({"clips": selection, "words_asset_id": None}, sort_keys=True)
+        gen.selection_json = json.dumps({"clips": selection, "words_asset_ids": None}, sort_keys=True)
         session.add(gen)
         session.flush()
         # The flush took SQLite's write lock: re-read the VOD now, so an ingest
@@ -203,7 +253,7 @@ def create_generation(session: Session, body: GenerationIn, key: str | None) -> 
         # start_waiting could not see this generation yet).
         vod = session.get(Vod, vod.id, populate_existing=True)
         if vod.state == "ready":
-            jobs.enqueue(session, _transcribe_job(gen))
+            jobs.enqueue(session, first_job(gen))
         session.commit()
     except IntegrityError:
         # The same key was committed by a concurrent request: answer like a replay.
@@ -226,11 +276,11 @@ def _replay(existing: Generation, req_hash: str) -> Created:
 
 
 def start_waiting(session: Session, vod_id: str) -> list[str]:
-    """The VOD just became ready: queue transcription for its waiting generations. No commit."""
+    """The VOD just became ready: start its waiting generations (analysis or transcription). No commit."""
     waiting = session.exec(select(Generation).where(Generation.vod_id == vod_id, Generation.state == "queued",
                                                     Generation.cancel_requested == False)).all()  # noqa: E712
     for gen in waiting:
-        jobs.enqueue(session, _transcribe_job(gen))
+        jobs.enqueue(session, first_job(gen))
     return [g.id for g in waiting]
 
 
@@ -242,8 +292,16 @@ def selection(gen: Generation) -> dict[str, Any]:
     except ValueError:
         data = {}
     data.setdefault("clips", [])
-    data.setdefault("words_asset_id", None)
+    data.setdefault("words_asset_ids", None)
     return data
+
+
+def words_asset_ids(sel: dict[str, Any]) -> list[str]:
+    """The transcript assets (one per ASR window) the clips are captioned from."""
+    ids = sel.get("words_asset_ids")
+    if ids is None and sel.get("words_asset_id"):  # selections written before per-window ASR
+        ids = [sel["words_asset_id"]]
+    return list(ids or [])
 
 
 def selection_item(gen: Generation, clip_id: str) -> dict[str, Any] | None:
