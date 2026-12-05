@@ -27,8 +27,9 @@ before it; captions join such tokens back into one word.
 from __future__ import annotations
 
 import math
+import os
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -207,6 +208,7 @@ class FakeAsr:
 
 WHISPER_CPP_MODEL = "large-v3-turbo"
 WHISPER_CPP_LANGUAGE = "en"
+DTW_ENV = "CLIPSTUDIO_ASR_DTW"  # "0" turns DTW token timestamps off; default on
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,36 +218,58 @@ class WhisperToken:
     data: bytes  # raw token bytes: a multi-byte character can be split across tokens
     t0: int
     t1: int
+    t_dtw: int | None = None  # DTW time of the token's start; None when DTW is off
     p: float | None = None
 
 
-def words_from_tokens(segments: Sequence[Sequence[WhisperToken]]) -> list[RawWord]:
+@dataclass(frozen=True, slots=True)
+class WhisperSegment:
+    tokens: Sequence[WhisperToken]
+    t1: int  # segment end, centiseconds
+
+
+def words_from_tokens(segments: Sequence[WhisperSegment], *, dtw: bool = False) -> list[RawWord]:
     """Group whisper tokens into whole words (special tokens already removed).
 
     A token with a leading space, or the first token of a segment, starts a
     new word; any other token continues the word before it ("Hein" + "z" +
     "?"). Bytes are joined before decoding so a split character survives.
-    A word runs from its first token's ``t0`` to its last token's ``t1``; its
-    probability is the lowest token probability.
+    The probability is the lowest token probability.
+
+    Times without DTW: first token ``t0`` to last token ``t1``. With DTW: the
+    word starts at its first token's ``t_dtw`` (``t0`` if that token has none)
+    and ends where the next word in the segment starts; the segment's last
+    word ends at the segment end (never before its start). DTW gives one time
+    per token, so a word's end is the next word's start.
     """
     out: list[RawWord] = []
     for seg in segments:
-        word: list[WhisperToken] = []
-        for tok in seg:
-            if word and tok.data[:1] == b" ":
-                out.append(_word(word))
-                word = []
-            word.append(tok)
-        if word:
-            out.append(_word(word))
+        groups: list[list[WhisperToken]] = []
+        for tok in seg.tokens:
+            if groups and tok.data[:1] != b" ":
+                groups[-1].append(tok)
+            else:
+                groups.append([tok])
+        if not dtw:
+            out.extend(_word(g, g[0].t0, g[-1].t1) for g in groups)
+            continue
+        starts = [g[0].t_dtw if g[0].t_dtw is not None and g[0].t_dtw >= 0 else g[0].t0 for g in groups]
+        for k, g in enumerate(groups):
+            end = starts[k + 1] if k + 1 < len(groups) else seg.t1
+            out.append(_word(g, starts[k], max(end, starts[k])))
     return out
 
 
-def _word(tokens: list[WhisperToken]) -> RawWord:
+def _word(tokens: list[WhisperToken], start_cs: int, end_cs: int) -> RawWord:
     text = b"".join(t.data for t in tokens).decode("utf-8", errors="replace")
     probs = [t.p for t in tokens if t.p is not None]
-    return RawWord(text=text, start_s=tokens[0].t0 / 100, end_s=tokens[-1].t1 / 100,
-                   prob=min(probs) if probs else None)
+    return RawWord(text=text, start_s=start_cs / 100, end_s=end_cs / 100, prob=min(probs) if probs else None)
+
+
+def dtw_setting(environ: Mapping[str, str] | None = None) -> bool:
+    """DTW token timestamps on unless ``CLIPSTUDIO_ASR_DTW`` is 0/false/off/no."""
+    env = os.environ if environ is None else environ
+    return env.get(DTW_ENV, "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
 class WhisperCppAsr:
@@ -253,30 +277,44 @@ class WhisperCppAsr:
 
     The model loads on first use and stays loaded; one transcription runs at a
     time (a whisper context is not thread-safe). Token timestamps are on, and
-    words are built from tokens (:func:`words_from_tokens`), then cleaned by
-    :func:`normalize_words`.
+    with ``dtw`` (the default) whisper.cpp also aligns each token by dynamic
+    time warping over the model's alignment heads. Words are built from tokens
+    (:func:`words_from_tokens`), then cleaned by :func:`normalize_words`.
     """
 
     name = "whisper.cpp"
 
-    def __init__(self, *, model: str = WHISPER_CPP_MODEL, threads: int = 8) -> None:
+    def __init__(self, *, model: str = WHISPER_CPP_MODEL, dtw: bool = True, threads: int = 8) -> None:
         self.model = model
         self.language = WHISPER_CPP_LANGUAGE
+        self.dtw = dtw
         self._threads = threads
         self._lock = threading.Lock()
         self._model: object | None = None
 
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> WhisperCppAsr:
+        return cls(dtw=dtw_setting(environ))
+
     def identity(self) -> dict[str, object]:
         """What a cached transcript from this adapter depends on (docs/SPEC.md "Cache keys")."""
-        return {"backend": self.name, "model": self.model, "language": self.language}
+        return {"backend": self.name, "model": self.model, "language": self.language, "dtw": self.dtw}
 
     def _load(self):  # noqa: ANN202 (pywhispercpp is untyped)
         if self._model is None:
+            import _pywhispercpp as pw
             from pywhispercpp.model import Model
 
+            ctx: dict[str, object] = {"use_gpu": True}
+            if self.dtw:
+                if self.model != WHISPER_CPP_MODEL:
+                    raise AsrError(f"no DTW alignment-head preset is wired for {self.model!r}")
+                # DTW needs the attention weights, which flash attention does not keep.
+                ctx.update(dtw_token_timestamps=True, flash_attn=False,
+                           dtw_aheads_preset=pw.whisper_alignment_heads_preset.WHISPER_AHEADS_LARGE_V3_TURBO)
             self._model = Model(self.model, redirect_whispercpp_logs_to=None, n_threads=self._threads,
                                 print_progress=False, print_realtime=False, token_timestamps=True,
-                                language=self.language, context_params={"use_gpu": True})
+                                language=self.language, context_params=ctx)
         return self._model
 
     def transcribe(
@@ -295,27 +333,29 @@ class WhisperCppAsr:
             try:
                 m = self._load()
                 m.transcribe(str(wav_path), abort_callback=(lambda: cancel.is_set()) if cancel else None)
-                segments = self._tokens(m)
+                segments = self._segments(m)
+            except AsrError:
+                raise
             except Exception as e:  # the binding raises plain exceptions; never confuse them with silence
                 raise AsrError(f"whisper.cpp failed: {type(e).__name__}: {e}") from e
         if cancel is not None and cancel.is_set():
             raise Cancelled("asr cancelled")
-        words = normalize_words(words_from_tokens(segments), duration_ms=duration_ms)
+        words = normalize_words(words_from_tokens(segments, dtw=self.dtw), duration_ms=duration_ms)
         return AsrResult(words=tuple(words), backend=self.name, model=self.model, language=self.language)
 
-    @staticmethod
-    def _tokens(m) -> list[list[WhisperToken]]:  # noqa: ANN001
+    def _segments(self, m) -> list[WhisperSegment]:  # noqa: ANN001
         import _pywhispercpp as pw
 
         ctx = m._ctx
         eot = pw.whisper_token_eot(ctx)
         segments = []
         for i in range(pw.whisper_full_n_segments(ctx)):
-            seg = []
+            toks = []
             for j in range(pw.whisper_full_n_tokens(ctx, i)):
                 d = pw.whisper_full_get_token_data(ctx, i, j)
                 if d.id >= eot:  # [_BEG_], [_TT_n], etc.
                     continue
-                seg.append(WhisperToken(data=pw.whisper_token_to_bytes(ctx, d.id), t0=d.t0, t1=d.t1, p=float(d.p)))
-            segments.append(seg)
+                toks.append(WhisperToken(data=pw.whisper_token_to_bytes(ctx, d.id), t0=d.t0, t1=d.t1,
+                                         t_dtw=d.t_dtw if self.dtw and d.t_dtw >= 0 else None, p=float(d.p)))
+            segments.append(WhisperSegment(tokens=toks, t1=pw.whisper_full_get_segment_t1(ctx, i)))
         return segments
