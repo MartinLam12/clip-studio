@@ -17,3 +17,20 @@ Dependencies: pydantic 2, SQLModel (SQLAlchemy 2), Alembic, numpy, yt-dlp (runti
 SQLite must be 3.35 or later (the job claim uses `UPDATE … RETURNING`). The data folder defaults to `data/` at the repo root (or `$CLIPSTUDIO_DATA`).
 
 Migrations live in `backend/migrations/`; the worker applies them on start (`app.db.migrate`).
+
+## Web
+
+Requires Node 20.9 or later. Next.js 16 (App Router, TypeScript), React 19; Playwright for tests.
+The browser only talks to Next; `/api/*` is proxied to the API (`$CLIPSTUDIO_API_URL`, default `http://127.0.0.1:8000`).
+
+```sh
+cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000   # API
+cd web
+npm install
+npm run dev                         # http://127.0.0.1:3000
+npm run typecheck
+npx playwright install chromium     # once
+npm run test:e2e                    # starts its own API + worker (fake network) on :8001 and Next on :3100
+```
+
+The Playwright backend (`backend/tests/e2e_server.py`) wipes `tmp/e2e/data` on start, maps every Twitch URL to the 60 s fixture and fakes ASR; ffmpeg rendering and export are real. Screenshots go to `tmp/screens/`.

@@ -7,6 +7,14 @@ __pycache__/
 .pytest_cache/
 .hypothesis/
 
+# Web
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+web/test-results/
+web/playwright-report/
+
 # Local data, never committed
 data/
 tmp/

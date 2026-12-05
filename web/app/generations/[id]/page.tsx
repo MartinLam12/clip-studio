@@ -1,0 +1,178 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import { ApiError, fileUrl, getClips, getGeneration, isFinal, type ClipItem, type Generation } from "@/lib/api";
+import { stageLabel, statusLabel } from "@/lib/status";
+import { formatTime } from "@/lib/timestamps";
+
+const POLL_MS = 2000;
+
+export default function GalleryPage() {
+  const { id } = useParams<{ id: string }>();
+  const [gen, setGen] = useState<Generation | null>(null);
+  const [clips, setClips] = useState<ClipItem[]>([]);
+  const [error, setError] = useState<ApiError | null>(null);
+
+  // Poll both endpoints every 2 s while the generation is active; stop at a
+  // final state (docs/SPEC.md "Browser routes").
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function tick() {
+      try {
+        // Generation first, clips second: once the generation reads final,
+        // the clip list read after it shows every finished export.
+        const g = await getGeneration(id);
+        const c = await getClips(id);
+        if (stopped) return;
+        setGen(g);
+        setClips(c.clips);
+        setError(null);
+        if (isFinal(g.state)) return;
+      } catch (e) {
+        if (stopped) return;
+        const err = e instanceof ApiError ? e : new ApiError(0, "error", String(e));
+        setError(err);
+        if (err.status === 404) return; // unknown id: nothing to wait for
+      }
+      timer = setTimeout(tick, POLL_MS);
+    }
+    tick();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [id]);
+
+  if (error?.status === 404) {
+    return (
+      <>
+        <h1>Generation not found</h1>
+        <p className="empty">
+          There is no generation <code>{id}</code>. <Link href="/">Start a new one</Link>.
+        </p>
+      </>
+    );
+  }
+
+  const s = gen ? statusLabel(gen.state) : null;
+  const done = gen ? gen.counts.ready + gen.counts.failed + clips.filter((c) => c.status === "cancelled").length : 0;
+  const total = gen?.counts.selected ?? 0;
+  const generationErrors = gen?.errors.filter((e) => !e.clip_id) ?? [];
+
+  return (
+    <>
+      <p>
+        <Link href="/">← New clips</Link>
+      </p>
+      <h1>Clips</h1>
+      <section className="panel" aria-label="Generation status">
+        {!gen && !error && <p className="empty">Loading…</p>}
+        {gen && s && (
+          <>
+            <div className="summary">
+              <span className={`badge ${s.tone}`} data-testid="generation-state">
+                {s.label}
+              </span>
+              <span>{isFinal(gen.state) ? `${gen.counts.ready} of ${total} clips ready` : stageLabel(gen.stage)}</span>
+              {gen.counts.warning > 0 && <span className="hint">{gen.counts.warning} with warnings</span>}
+              {gen.counts.failed > 0 && <span className="hint">{gen.counts.failed} failed</span>}
+            </div>
+            {gen.source_url && <p className="source">{gen.source_url}</p>}
+            {!isFinal(gen.state) && total > 0 && (
+              <div
+                className="progress"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={total}
+                aria-valuenow={done}
+                aria-label="Clips finished"
+              >
+                <div style={{ width: `${Math.max(4, (100 * done) / total)}%` }} />
+              </div>
+            )}
+            {generationErrors.length > 0 && (
+              <ul className="errors">
+                {generationErrors.map((e) => (
+                  <li key={e.job_id}>
+                    {stageLabel(e.stage)} failed: {e.message ?? e.code}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {error && <p className="notice">{error.message} Retrying…</p>}
+      </section>
+
+      {gen && clips.length === 0 && <p className="empty">No clips yet.</p>}
+      <div className="gallery">
+        {clips.map((c) => (
+          <ClipCard key={c.id} clip={c} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ClipCard({ clip }: { clip: ClipItem }) {
+  const s = statusLabel(clip.status);
+  const exportReady = clip.export?.status === "ready" && clip.export.url;
+  const download = exportReady ? fileUrl(clip.export!.url!) : clip.render ? fileUrl(clip.render.url) : null;
+  const warnings = clip.warnings.map((w) => (typeof w === "string" ? w : (w.message ?? w.code)));
+
+  return (
+    <article className="clip" data-testid="clip-card" data-status={clip.status}>
+      <div className="frame">
+        {clip.render ? (
+          <video src={fileUrl(clip.render.url)} controls playsInline preload="metadata" />
+        ) : (
+          <span>{clip.status === "failed" ? "No video" : `${s.label}…`}</span>
+        )}
+      </div>
+      <div className="body">
+        <div className="meta">
+          <span>
+            #{clip.rank} · {formatTime(clip.start_ms)}–{formatTime(clip.end_ms)}
+          </span>
+          <span className={`badge ${s.tone}`}>{s.label}</span>
+        </div>
+        {clip.hook_text && <div className="hook">{clip.hook_text}</div>}
+        {warnings.length > 0 && (
+          <ul className="warnings">
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
+        {clip.error && (
+          <ul className="failure">
+            <li>
+              {stageLabel(clip.error.stage)} failed: {clip.error.message ?? clip.error.code}
+            </li>
+          </ul>
+        )}
+        {clip.export?.status === "failed" && (
+          <ul className="failure">
+            <li>Export failed: Download gives the rendered video without the post text.</li>
+          </ul>
+        )}
+        {download && (
+          <div className="downloads">
+            <a className="btn" href={download} download data-testid="download">
+              Download
+            </a>
+            {exportReady && (
+              <a className="btn secondary" href={`${fileUrl(clip.export!.url!)}?file=metadata.txt`} download>
+                Post text
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
