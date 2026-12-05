@@ -15,6 +15,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W2-M1) The "Folder layout" shows `derived/{input_hash}/words.json`. A transcript with failed windows must not be reused, but it still needs a file, so the file is `derived/{input_hash}/words_{asset_id}.json`. Only a complete transcript (no failed windows) is reused. Proposal: allow the asset ID in the file name.
 - (W2-I1) The spec says "chat download" but names no source. yt-dlp 2026.11.23 has no Twitch chat support. Built with a pluggable `ChatSource`, and the default is Twitch's public web GraphQL endpoint (`VideoCommentsByOffsetOrCursor`, using yt-dlp's default public client ID; no account, no key). It is unofficial and may be blocked. Proposal: name the chat source in the spec.
 - (W2-U2) The API table has no field for the setup page to find a VOD's frames from a profile, or to link a VOD set up from the gallery banner. Built as additive fields: `frames_vod_id` on profile responses (newest linked VOD with fetched video), optional `vod_id` on POST /profiles (links that VOD if it has no profile), and `profile {id, name, confirmed}` on GET /generations/{id}. Proposal: list them in "API and routes".
+- (W3-S2) "Fusion fix" says to z-score the fused series per availability group "if T25 fails on real VODs". T25 itself is synthetic, and with correlated peaks (the realistic case the spec names) the bare √(Σw²) rule fails it: the missing-chat half gets about 20% of picks against a planted 50%. Built with the per-group z-score on by default (`rank(..., group_zscore=True)`; `False` gives the bare rule for W3-EVAL). Also added a rule the spec doesn't have: a group under 60 bins (5 min) keeps its sqrt-rule value unless it is the largest group, so the 3-bin chat-lag tail on every VOD isn't z-scored over 3 values. Proposal: state that the fallback is the default and give the minimum group size.
 - (W2-U2) The posts table gives no platform list or URL rule. Built with free-text platform (1–40 chars; the page suggests TikTok, YouTube Shorts, Instagram Reels, X, Facebook Reels), http(s) URLs without credentials, and 409 for the same URL twice on one clip. Proposal: fix a platform list if views are to be compared per platform.
 
 ## 2026-12-03 W1-X1
@@ -698,3 +699,31 @@ The profile setup page, the post tracker page, and the posts API they need. Comm
 - **Audio level**: plain mean-square dBFS, not K-weighted EBU short-term loudness. The spec says "short-term loudness change" but gives no window or weighting. The 120 s audio baseline is my choice; the spec gives 10 min only for chat. Both are worth tuning in Week 4.
 - **Normalize runs before the chat shift**, so σ includes the k bins the shift drops. The effect is minor, and the spec lists the steps in that order.
 - **Audio is assumed to start at VOD time 0** (the full Audio_Only asset, `offset_ms` 0). This is documented on `decode_pcm16k`. Section files are not a valid input.
+
+## 2026-12-04 W3-S2
+
+### What changed
+- New `backend/app/analysis/score.py`, pure and deterministic. `rank(signals, weights, threshold=1.0, max_candidates=20, group_zscore=True)` returns a list of `Candidate(rank, start_ms, end_ms, peak_ms, score)`; `id` is `cand_<peak_ms>`. It is not yet wired into a job stage (that's W3-F1).
+  - **Fuse**: `A_i` is the signals that are active, valid at bin i and have weight > 0. f = Σ w·z / √Σw². Empty `A_i` means masked, so all-zero weights give no candidates and never divide by zero. Weights must be finite and ≥ 0, keys `audio`/`chat`; a missing key means 0.
+  - **Group z-score** (the spec's T25 fallback, on by default; see Spec proposals). Groups are bins with the same `A_i`. A group under 60 bins keeps its sqrt-rule value unless it is the largest group. A z-scored constant group is masked.
+  - **Window**: a centred 30 s window, bins i−3..i+3 with the end bins at half weight (exactly 30 s), each scaled by its bin's duration weight. Only valid bins are averaged, and the window needs ≥ 15 s of valid weight plus a valid bin i. Bins outside the VOD count as invalid. Scores are rounded to 9 decimals so equal inputs tie exactly.
+  - **Peaks**: local maxima ≥ threshold. A flat run counts once, at its middle; masked neighbours and VOD edges count as lower. Peak time is the centre of the bin's covered span. Candidate = peak ± 15 s, each edge clamped to the VOD (truncated, not shifted).
+  - **Dedup**: sort by score descending, then earlier peak. Greedily drop IoU ≥ 0.5, keep ≤ 20, then rerank 1..n.
+- Tests: `tests/unit/test_score.py` (41, including Hypothesis invariants) covers T24 (ranking half: zero weights, constant signals end to end, no sources), T25, T27 (direct and through `rank()`), T28 (IoU exactly 0.5 dropped, 0.49997 kept, separate peaks kept end to end), T29 (equal peaks come out earlier-first on every run; dedup doesn't depend on input order). It also runs the real `compute_signals` pipeline with a loud moment plus chat lagging 15 s.
+
+### Checks
+- Backend: 635 tests pass. No web, render or UI change, so there are no screenshots and no verify-render run.
+- Review subagent findings, fixed:
+  1. The T27 test skipped the group z-score. There is now an end-to-end `rank()` case.
+  2. No test covered dedup at exactly IoU 0.5. Added.
+  3. Short VODs lost the group z-score because of the 60-bin minimum. The largest group is now always z-scored.
+  4. A peak could land in a bin with no score of its own, inside a gap. Such a bin is no longer eligible.
+- Review findings I disagree with (recorded, not changed):
+  - "The fallback was turned on without the spec's trigger (real VODs)." The spec makes T25 the check, and T25 fails without the fallback. The switch is kept for W3-EVAL, and the point is under Spec proposals.
+  - "T25 pools 20 seeds." 40 near-equal peaks competing for 20 slots is a coin flip per peak, so one VOD has a share sd of about 0.11 and can't resolve ±10 points. Single seeds gave 0.35–0.60 with the fallback and 0.15–0.30 without it. Pooled over 20 seeds: within ±10 with the fallback; more than 15 points short without it (also tested).
+
+### Uncertain / not done
+- **The threshold of 1.0 applies to group-z-scored window scores**, not to the input z. A VOD with any structure will usually yield some candidates; how many is worth checking on real VODs in Week 4.
+- **Near the VOD start/end** the window averages fewer bins, so a bump's edge bin can outscore its centre (the peak moves toward the edge). This follows "average valid bins only" literally.
+- **T25's synthetic model**: one shared latent series plus independent noise per signal; chat masked for the second half. If peaks were only in audio (chat uncorrelated), chat would dilute those peaks in the chat half under any rule.
+- **Not done here**: "Exclude raid, BRB or no-content stretches" and the second deduplication belong to W3-S3.
