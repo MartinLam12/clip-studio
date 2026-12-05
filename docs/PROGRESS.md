@@ -18,6 +18,8 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W3-S2) "Fusion fix" says to z-score the fused series per availability group "if T25 fails on real VODs". T25 itself is synthetic, and with correlated peaks (the realistic case the spec names) the bare √(Σw²) rule fails it: the missing-chat half gets about 20% of picks against a planted 50%. Built with the per-group z-score on by default (`rank(..., group_zscore=True)`; `False` gives the bare rule for W3-EVAL). Also added a rule the spec doesn't have: a group under 60 bins (5 min) keeps its sqrt-rule value unless it is the largest group, so the 3-bin chat-lag tail on every VOD isn't z-scored over 3 values. Proposal: state that the fallback is the default and give the minimum group size.
 - (W2-U2) The posts table gives no platform list or URL rule. Built with free-text platform (1–40 chars; the page suggests TikTok, YouTube Shorts, Instagram Reels, X, Facebook Reels), http(s) URLs without credentials, and 409 for the same URL twice on one clip. Proposal: fix a platform list if views are to be compared per platform.
 - (W3-S3) "Refine" says to move each edge to the *nearest* boundary and also to keep 20–60 s by default. The two can conflict: the nearest start boundary may leave a 19 s clip. Built so the 20–60 s default wins, then more edges on a boundary, then the smaller move. Edges with no boundary in reach may also move freely (up to ±15 s) just far enough to reach 20 s. Near the VOD edges a candidate is only 15–30 s long, so without this rule it would stay short. Proposal: state the priority, and say whether lengthening without a boundary is allowed.
+- (W3-F1) "Cache keys" says a weight change runs "ASR only for new windows". Windows are merged (±60 s around each candidate), and the cache key is the merged window. So a new candidate whose window overlaps a cached one changes the merged window, and that whole stretch is transcribed again. Proposal: say whether "new windows" means merged windows (as built) or new audio (which would need sub-window reuse or unmerged fixed-grid windows).
+- (W3-F1) The `candidates(vod_id, analysis_revision)` index suggests candidates are shared per VOD and revision. But weights and threshold are per generation, so each auto generation writes its own candidate rows (IDs derived from generation + moment). Unselected candidates get `rejection_reason = "not_selected"`. Proposal: say whether candidates are per generation, or bump `analysis_revision` when the analysis settings change.
 
 ## 2026-12-03 W1-X1
 
@@ -769,3 +771,58 @@ The profile setup page, the post tracker page, and the posts API they need. Comm
   - The selection now starts with `words_asset_ids: None`, but `pipeline.py` still writes and reads the singular `words_asset_id`. Manual mode still works because both sides use the singular key. W3-F1 must move transcribe/package to the plural key (`generations.words_asset_ids()` reads both).
   - `request_hash` hashes the full body, so the new `overrides` fields (null) change the hash for manual requests that sent `overrides`. Replaying such a request created before 6789a32 with the same Idempotency-Key now gets a 409. This only matters for an existing local DB. Not changed, because hashing with `exclude_none` would change every old hash.
 - W3-F1 is still unchecked; the next run should take it, remove the guard, and update the `b1-mode_unavailable` test case.
+
+## 2026-12-05 W3-F1
+
+### What changed
+- **Auto mode is live.** The auto-mode guard is removed. A ready VOD queues one `analyze` job per auto generation (`app/analyze_stage.py`, registered in the worker). The steps:
+  1. **Signals** from the audio (16 kHz PCM loudness) and the chat asset, cached as a `signals` asset under `derived/{hash}/`. The key covers the audio hash, the chat hash (or a "missing" marker), the duration, the chat lag and the bin/baseline parameters. Weights and threshold are not in the key. Ranking always runs on the stored, rounded JSON, so a cache hit ranks the same as a fresh run.
+  2. **Rank** with the generation's weights and threshold. Zero candidates ends the generation `empty`, with no ASR call.
+  3. **ASR** on the merged ±60 s candidate windows.
+  4. **Select** (W3-S3 `select`), then **fan out**. In the success transaction: freeze the selection (`frozen: true`, `words_asset_ids`, and an `analysis` summary), write all ranked candidates (`origin=detected`, unselected ones get `rejection_reason=not_selected`), then one clip and one `package` job per pick.
+- **Per-window ASR cache** (`pipeline.transcribe_windows`), shared with manual mode. Each merged window is its own `words` asset, keyed by audio hash + window + transcriber identity. Cached windows are reused, and ASR runs once, on the rest only. Details:
+  - The audio hash is checked before ASR.
+  - Any part of a window that ASR didn't cover is recorded as a failed window, so it is never cached as complete.
+  - `WORDS_SCHEMA_VERSION` is now 2. The transcribe stage writes `words_asset_ids`; the package stage merges them and still reads old `words_asset_id` selections.
+- **Fan-out is idempotent (T31).** A run that finds the selection already frozen, at start or inside the commit, queues nothing new and writes no rows. Clip and candidate IDs are derived from generation + moment, and `UNIQUE(generation_id, candidate_id)` plus the package `run_key` back that up.
+- **Outcomes (T32).** Clip-derived states are unchanged. In addition:
+  - `generations.end_analysis` marks a generation with no frozen selection `failed`, or `cancelled`, when its analyze job fails, is interrupted or is cancelled. This includes a pending job cancelled through `jobs.request_cancel`.
+  - A retry sets the generation back to `running`.
+  - A generation cancelled during analysis fans out nothing. Cancel is checked at start, before ASR, and inside the commit.
+- Orphan `signals_ast_*.json` files are cleaned up at worker start.
+
+### Tests (700 backend tests pass)
+- `tests/unit/test_generation_state.py`: the T32 state matrix.
+- `tests/unit/test_asr_windows.py`: per-window split and merge, and partial coverage.
+- `tests/integration/test_auto_pipeline.py` runs on a synthetic 180 s VOD (pink noise with an audio burst, plus a chat burst; `tests/fakes.synthetic_vod`, `FakeChat`) and covers:
+  - completed end to end: 2 ranked clips exported, ASR called once on `[(0, 177500)]`;
+  - T31: two analyze runs computed before either commits, then a third run through the worker. Result: 2 clips, 2 candidates, 2 package jobs, 1 signals and 1 words asset;
+  - partial, failed (no clip renders), empty (threshold 9), and failed (signals decode fails);
+  - cancelled before, during and while pending;
+  - interrupted then retried;
+  - changed audio, which is never transcribed in auto or manual mode;
+  - request validation.
+- `tests/integration/test_auto_cache.py` (T33) runs on a synthetic 20 min VOD:
+  - chat-only weights transcribe the 600 s and 900 s windows; default weights then transcribe only the 300 s window, with signals reused;
+  - the same settings again reuse everything and give an identical selection;
+  - a chat-lag change recomputes the signals and sends no already-transcribed window to ASR.
+- `test_api_generations`: the `mode_unavailable` case is now `intervals_not_allowed`, plus an auto request queues `analyze` once the VOD is ready.
+- No render, captions or UI code changed, so I did not run verify-render or take screenshots. The new tests do render real clips through the worker.
+
+### Review subagent
+Fixed all five defects it reported:
+1. A cancel during analysis still fanned out clips.
+2. Cancelling a pending analyze job left the generation `queued`.
+3. ASR could be cached under the wrong audio hash.
+4. The losing run of a double dispatch still wrote asset rows.
+5. A partly covered window was cached as complete.
+
+Not changed:
+- **Overlapping merged windows get re-transcribed.** Recorded under Spec proposals.
+- **Cache keys** leave out the ffmpeg version and the profile language. The transcriber's identity is expected to carry the model and language once W2-A2 picks a backend.
+- **Cached assets can match across VODs** with identical audio bytes.
+- **Files published by a failed run** are removed only at the next worker start (same as before).
+
+### Uncertain
+- On real VODs the selection depends on W3-S2/S3 tuning, which W3-EVAL measures. The default `NoAsr` means real auto clips have no captions until W2-A2.
+- No UI for auto mode yet; that is W3-U1. The API accepts `mode: auto` with optional `overrides.weights`, `chat_lag_ms` and `threshold`.
