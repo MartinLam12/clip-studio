@@ -25,7 +25,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 - [ ] W2-P2 [needs-human] Look at tmp/profile/ frames and the proposed rectangles; confirm or correct them in the profile page.
 - [x] W2-M1 API: POST /generations (manual mode with intervals and hook text), GET generation and clips, render and export file serving with Range. Tests T20, T22. Spec: "API and routes".
 - [x] W2-U1 Web: home page with URL box and "Clip these timestamps" form, results gallery with polling, download buttons. Playwright test T23. Take screenshots of each page into tmp/screens/ and look at them.
-- [ ] W2-U2 Web: profile setup page (drag face and gameplay boxes on 3 frames) and post tracker page. Screenshots into tmp/screens/ and look at them.
+- [x] W2-U2 Web: profile setup page (drag face and gameplay boxes on 3 frames) and post tracker page. Screenshots into tmp/screens/ and look at them.
 - [ ] W2-G [needs-human] Week 2 gate: run a real manual generation on a finished Lacy VOD with 5 timestamps you choose. Watch the clips.
 
 ## Week 3 · Auto-detection

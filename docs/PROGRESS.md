@@ -14,6 +14,8 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W2-M1) "Generation outcomes" says a generation is `completed` once every clip has a valid video. But the gallery stops polling at a final state, so a clip whose export is still running would never get its download link. Built so a generation stays `running` while any of its exports is pending or running. Proposal: add that to the outcomes text.
 - (W2-M1) The "Folder layout" shows `derived/{input_hash}/words.json`. A transcript with failed windows must not be reused, but it still needs a file, so the file is `derived/{input_hash}/words_{asset_id}.json`. Only a complete transcript (no failed windows) is reused. Proposal: allow the asset ID in the file name.
 - (W2-I1) The spec says "chat download" but names no source. yt-dlp 2026.11.23 has no Twitch chat support. Built with a pluggable `ChatSource`, and the default is Twitch's public web GraphQL endpoint (`VideoCommentsByOffsetOrCursor`, using yt-dlp's default public client ID; no account, no key). It is unofficial and may be blocked. Proposal: name the chat source in the spec.
+- (W2-U2) The API table has no field for the setup page to find a VOD's frames from a profile, or to link a VOD set up from the gallery banner. Built as additive fields: `frames_vod_id` on profile responses (newest linked VOD with fetched video), optional `vod_id` on POST /profiles (links that VOD if it has no profile), and `profile {id, name, confirmed}` on GET /generations/{id}. Proposal: list them in "API and routes".
+- (W2-U2) The posts table gives no platform list or URL rule. Built with free-text platform (1–40 chars; the page suggests TikTok, YouTube Shorts, Instagram Reels, X, Facebook Reels), http(s) URLs without credentials, and 409 for the same URL twice on one clip. Proposal: fix a platform list if views are to be compared per platform.
 
 ## 2026-12-03 W1-X1
 
@@ -609,3 +611,61 @@ Manual-mode generations, from the API through to exported clips. Commit `b5d7ba4
 - `next dev` writes `web/AGENTS.md` (Next's agent notes). It is committed so the tree stays clean.
 - Not built (later tasks): download-all, editor, post logging, cancel and retry buttons, the auto Generate flow, Host/Origin/CSRF (T45).
 - The phone layout uses two columns of small players. One column may suit watching better; it's worth a look at W2-G.
+
+## 2026-12-04 W2-U2
+
+The profile setup page, the post tracker page, and the posts API they need. Commit `c95a45f`.
+
+### What changed
+- **`/profiles/[id]`** (`web/app/profiles/[id]/page.tsx`, `web/components/BoxEditor.tsx`, `LayoutPreview.tsx`, `web/lib/rects.ts`):
+  - Shows three frames from `GET /vods/{id}/frames`: one large editable frame and three thumbnails with the same boxes, so you can check them on each frame.
+  - Drag on empty space to draw the active box, drag inside a box to move it, drag a corner of the active box to resize it. Pointer events work for mouse and touch. The "Exact numbers" panel edits the boxes in source pixels.
+  - Choose a preset. A 9:16 canvas preview uses the renderer's cover math, without captions or hook.
+  - Also edits name, credit, campaign rules and rights.
+  - "Save and use this layout" stores the normalized boxes, the source size from the frames, the preset and `confirmed: true`. "Skip: use the safe fit" goes back and saves nothing.
+  - `/profiles/new?vod=…&from=…` creates a profile and links that VOD. With no video, the page says so and still saves details.
+- **`/posts`**: lists every post (clip, platform, link, posted time, notes) with a total of views. Each row can update its views. `?clip=&generation=` opens the "Log a post" form.
+- **Gallery**:
+  - A banner when the generation's streamer has no confirmed layout ("Set up this streamer's layout once for better clips." or "…not confirmed yet"). It links to setup.
+  - A "Log post" button on each clip with a video.
+- Top-bar nav (New clips, Posts). The home page links to the selected profile, or "Add a streamer".
+- **API**:
+  - `POST /clips/{id}/posts` (201), `PATCH /posts/{id}`, `GET /posts` (newest first, paged, optional `clip_id`) in `app/posts.py` + `app/main.py`. Sending `views` records `views_checked_at`; null clears both. Nothing touches the clip.
+  - Additive fields, see Spec proposals.
+- `npm run test:unit` (`web/playwright.unit.config.ts`) runs the pure helper specs without servers.
+
+### Checks
+- **Backend**: 550 tests pass. New `tests/integration/test_api_posts.py` (24, including T42: post logged and views updated, clip row unchanged), plus profile `frames_vod_id` and `vod_id` linking, and generation `profile`.
+- **Web**: `tsc` is clean, and Playwright has 17 passing tests. `e2e/profile-posts.spec.ts` covers:
+  - The banner, then setup: errors when nothing is drawn, and errors clear on edit.
+  - Drawing the face box over the fixture facecam (within 8 px of 1490,760 400×300), moving it, setting exact numbers, drawing and resizing the gameplay box.
+  - Saving; the API then has `confirmed`, 1920×1080, the boxes and rights. The VOD is linked, so the banner is gone.
+  - A profile without video can still save details. Skip creates nothing. Unsafe `?from=` values (`//…`, `/\t/…`) are ignored.
+  - Posts: client errors, a server rejection of `javascript:`, logging, updating views, and the clip unchanged.
+  - The unit specs `rects.spec.ts` (including T05's 0.51 cover width) and `nav.spec.ts`. T23 still passes.
+- **Screenshots** (I looked at all of them):
+  - Files: `tmp/screens/w2u2-{posts-empty,gallery-banner,profile-new,profile-boxes,profile-saved,posts}-{desktop,phone}.png`, plus the re-shot `w2u1-*`.
+  - First pass:
+    - Old validation errors stayed after drawing the boxes.
+    - Frame labels showed "0:02.333".
+    - The phone side panel had gaps.
+    - The saved screenshot caught "Loading frames…" with the button reading "Save details".
+  - All are fixed and re-checked.
+  - Final look:
+    - Desktop: the editor is next to the preset and preview, and the stacked preview shows the fixture facecam above the gameplay column.
+    - Phone: the frame, thumbnails and number fields fit at 390 px, and the preview sits beside the preset.
+    - Posts: rows wrap cleanly on phone, and long URLs are ellipsised.
+- **Review subagent**: 4 defects, all fixed:
+  1. A profile made from the banner was not linked to the VOD, so the banner stayed and repeat setups duplicated profiles. Fixed with `vod_id` on create.
+  2. Open redirect via `?from=/\t/evil`. `safeReturn` now rejects control and space characters.
+  3. The post list stopped at 200. It now follows the pages.
+  4. The inactive box's corners could be grabbed for a resize. Only the active box resizes now.
+
+### Uncertain / not done
+- Frames are the 3 default times over the VOD's fetched sections. The page has no time picker. The Lacy draft profile (`prf_1d3e896acc02e5e7`) has no linked VOD in `data/app.db`, so for W2-P2:
+  - run one manual generation with Lacy selected, or
+  - open `/profiles/new?vod=<id>` from a Lacy generation's banner.
+  
+  Either one gives the page frames.
+- Saving a layout marks it confirmed straight away. There is no separate "save as draft" for boxes.
+- I didn't write per-platform URL checks (for example, that a TikTok post URL is on tiktok.com).
