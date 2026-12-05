@@ -30,7 +30,7 @@ from fractions import Fraction
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app import jobs, proc
+from app import generations, jobs, proc
 from app.files import fsync_dir, fsync_file, resolve_data_path, sha256_file, write_synced
 from app.jobs import NewJob, Outcome
 from app.media import ProbeError, ProbeTimeout, probe
@@ -231,6 +231,8 @@ class ExportStage:
             e.status = "ready"
             e.manifest_json = json.dumps(manifest, sort_keys=True, ensure_ascii=False)
             s.add(e)
+            s.flush()
+            generations.refresh_state(s, manifest.get("generation_id"))
 
         return apply
 
@@ -275,3 +277,5 @@ class ExportStage:
 
     def on_end(self, session: Session, job: Job, status: str) -> None:
         jobs.end_export(session, job, status)
+        session.flush()
+        generations.refresh_state(session, job.generation_id)

@@ -12,22 +12,24 @@ startup, not at import.
 from __future__ import annotations
 
 import base64
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlmodel import Session, select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import db, frames
+from app import db, frames, generations
 from app.files import resolve_data_path
 from app.layout import dump_rect, parse_rect, profile_preset, required_rects, RectError
-from app.models import Asset, StreamerProfile, Vod, new_id, now_ms
+from app.models import (Asset, Clip, ClipSpecRow, Export, Generation, Render, StreamerProfile, Vod, new_id,
+                        now_ms)
 from app.schemas import PresetId, Rect
 from app.worker import DEFAULT_DATA_DIR, JobError
 
@@ -194,6 +196,47 @@ def _video_sources(data_dir: Path, session: Session, vod_id: str) -> list[frames
     return sources
 
 
+# --- generation clips -----------------------------------------------------
+
+def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
+    """Clips in rank order with status, ready render link, export, warnings and hook text."""
+    clips = {c.id: c for c in s.exec(select(Clip).where(Clip.generation_id == gen.id)).all()}
+    failures: dict[str, dict] = {}
+    for err in generations.generation_json(s, gen)["errors"]:
+        if err["clip_id"]:
+            failures[err["clip_id"]] = {"stage": err["stage"], "code": err["code"], "message": err["message"]}
+    out = []
+    for item in generations.selection(gen)["clips"]:
+        clip = clips.get(item["clip_id"])
+        if clip is None:
+            continue
+        spec = None
+        if clip.current_revision is not None:
+            row = s.get(ClipSpecRow, (clip.id, clip.current_revision))
+            spec = json.loads(row.spec_json) if row else None
+        hook = next((o["text"] for o in (spec or {}).get("overlays", []) if o.get("kind") == "hook"),
+                    None) if spec else item.get("hook_text")
+        render = s.get(Render, clip.ready_render_id) if clip.ready_render_id else None
+        exp = s.exec(select(Export).where(Export.render_id == render.id)).first() if render else None
+        out.append({
+            "id": clip.id,
+            "rank": item["rank"],
+            "status": clip.status,
+            "start_ms": item["start_ms"],
+            "end_ms": item["end_ms"],
+            "hook_text": hook,
+            "preset": spec["preset"]["id"] if spec else None,
+            "revision": clip.current_revision,
+            "warnings": json.loads(clip.warnings_json or "[]"),
+            "error": failures.get(clip.id) if clip.status == "failed" else None,
+            "render": None if render is None else {"id": render.id, "spec_revision": render.spec_revision,
+                                                   "url": f"/renders/{render.id}/file"},
+            "export": None if exp is None else {"id": exp.id, "status": exp.status,
+                                                "url": f"/exports/{exp.id}/file" if exp.status == "ready" else None},
+        })
+    return out
+
+
 # --- app ------------------------------------------------------------------
 
 def create_app(data_dir: Path | None = None) -> FastAPI:
@@ -272,6 +315,87 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             s.add(p)
             s.commit()
             return profile_json(p)
+
+    # --- generations ------------------------------------------------------
+
+    @app.post("/generations", status_code=202)
+    def create_generation(body: generations.GenerationIn,
+                          idempotency_key: Annotated[str | None, Header()] = None) -> dict:
+        with sess() as s:
+            try:
+                res = generations.create_generation(s, body, idempotency_key)
+            except generations.RequestError as e:
+                raise ApiError(e.status, e.code, e.message) from None
+            gen = res.generation
+            return {"generation_id": gen.id, "vod_id": gen.vod_id, "created": res.created}
+
+    @app.get("/generations")
+    def list_generations(limit: Annotated[int, Query(ge=1, le=100)] = 20,
+                         offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0) -> dict:
+        with sess() as s:
+            rows = s.exec(select(Generation).order_by(Generation.created_at.desc(), Generation.id.desc())
+                          .offset(offset).limit(limit + 1)).all()
+            items = [generations.generation_json(s, g) for g in rows[:limit]]
+            return {"generations": items, "limit": limit, "offset": offset,
+                    "next_offset": offset + limit if len(rows) > limit else None}
+
+    @app.get("/generations/{generation_id}")
+    def get_generation(generation_id: str) -> dict:
+        with sess() as s:
+            return generations.generation_json(s, _generation(s, generation_id))
+
+    @app.get("/generations/{generation_id}/clips")
+    def generation_clips(generation_id: str) -> dict:
+        with sess() as s:
+            gen = _generation(s, generation_id)
+            return {"generation_id": gen.id, "clips": _clips_json(s, gen)}
+
+    @app.get("/renders/{render_id}/file")
+    def render_file(render_id: str) -> FileResponse:
+        with sess() as s:
+            render = s.get(Render, render_id)
+            if render is None:
+                raise ApiError(404, "not_found", f"no render {render_id!r}")
+            if render.status != "ready" or render.asset_id is None:
+                raise ApiError(409, "not_ready", f"render {render_id} is {render.status}")
+            asset = s.get(Asset, render.asset_id)
+            path = _ready_file(asset.relative_path if asset else None, asset.size_bytes if asset else None)
+        return FileResponse(path, media_type="video/mp4", content_disposition_type="inline",
+                            filename=f"{render.clip_id}.mp4")
+
+    @app.get("/exports/{export_id}/file")
+    def export_file(export_id: str,
+                    file: Literal["clip.mp4", "metadata.txt", "manifest.json"] = "clip.mp4") -> FileResponse:
+        with sess() as s:
+            exp = s.get(Export, export_id)
+            if exp is None:
+                raise ApiError(404, "not_found", f"no export {export_id!r}")
+            if exp.status != "ready":
+                raise ApiError(409, "not_ready", f"export {export_id} is {exp.status}")
+            manifest = json.loads(exp.manifest_json or "{}")
+            size = manifest.get("files", {}).get(file, {}).get("size_bytes")
+            path = _ready_file(f"{exp.relative_dir}/{file}", size)
+            clip_id = manifest.get("clip_id") or export_id
+        media_type = {"clip.mp4": "video/mp4", "metadata.txt": "text/plain; charset=utf-8",
+                      "manifest.json": "application/json"}[file]
+        name = f"{clip_id}.mp4" if file == "clip.mp4" else f"{clip_id}_{file}"
+        return FileResponse(path, media_type=media_type, filename=name)
+
+    def _generation(s: Session, generation_id: str) -> Generation:
+        gen = s.get(Generation, generation_id)
+        if gen is None:
+            raise ApiError(404, "not_found", f"no generation {generation_id!r}")
+        return gen
+
+    def _ready_file(relative_path: str | None, size: int | None) -> Path:
+        """A published file by its managed path: 410 if it is gone or changed size."""
+        try:
+            path = resolve_data_path(data_dir, relative_path) if relative_path else None
+        except JobError:
+            path = None
+        if path is None or not path.is_file() or (size is not None and path.stat().st_size != size):
+            raise ApiError(410, "file_missing", "the file is no longer on disk")
+        return path
 
     @app.get("/vods/{vod_id}/frames")
     def vod_frames(vod_id: str, t: Annotated[str | None, Query(max_length=64)] = None) -> dict:

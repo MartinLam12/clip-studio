@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from sqlmodel import Session
 
-from app import export, jobs, proc, renderer
+from app import export, generations, jobs, proc, renderer
 from app.files import fsync_dir as _fsync_dir
 from app.files import resolve_data_path as resolve_asset_path
 from app.files import sha256_file, write_synced  # noqa: F401  (re-exported for callers and tests)
@@ -99,13 +99,14 @@ class RenderStage:
             clip = s.get(Clip, clip_id, populate_existing=True)
             if clip is not None and clip.current_revision == revision:
                 clip.ready_render_id = render_id
-                clip.status = "ready"
+                clip.status = jobs.ready_status(clip)  # needs_attention = valid video with warnings
                 s.add(clip)
                 if r.kind == "final":
                     # Each clip publishes as soon as it is ready: the export
                     # row and its job commit with the ready render.
                     s.flush()
                     export.request_export(s, render_id, commit=False)
+                generations.refresh_state(s, clip.generation_id)
 
         return Outcome(apply=apply)
 
@@ -145,3 +146,5 @@ class RenderStage:
 
     def on_end(self, session: Session, job: Job, status: str) -> None:
         jobs.end_render(session, job, status)
+        session.flush()
+        generations.refresh_state(session, job.generation_id)

@@ -261,7 +261,8 @@ def _set_clip_after_render(session: Session, clip_id: str, revision: int, status
         clip.status = "rendering"
     else:
         # A failed edit keeps the prior ready render.
-        clip.status = "ready" if clip.ready_render_id else ("cancelled" if status == "cancelled" else "failed")
+        clip.status = (ready_status(clip) if clip.ready_render_id
+                       else ("cancelled" if status == "cancelled" else "failed"))
     session.add(clip)
 
 
@@ -337,12 +338,14 @@ def spec_content_hash(spec: ClipSpec) -> str:
 
 
 def add_spec_revision(session: Session, clip_id: str, data: dict[str, Any] | str, *,
-                      kind: str = "final") -> tuple[ClipSpec, int]:
+                      kind: str = "final", commit: bool = True) -> tuple[ClipSpec, int]:
     """Validate a spec, store it as the clip's next revision and queue its render.
 
     The server assigns ``revision``. Validation happens before anything is
     written, so an invalid spec raises ``pydantic.ValidationError`` and creates
-    no spec row, render row or job (T03). Returns (spec, job id).
+    no spec row, render row or job (T03). Returns (spec, job id). With
+    ``commit=False`` the caller's transaction commits (the package stage
+    writes the spec together with its own success).
     """
     raw = json.loads(data) if isinstance(data, str) else dict(data)
     clip = session.get(Clip, clip_id, populate_existing=True)
@@ -361,7 +364,8 @@ def add_spec_revision(session: Session, clip_id: str, data: dict[str, Any] | str
                                 spec_json=spec.model_dump_json(), content_hash=spec_content_hash(spec)))
         render_id = new_id("rnd")
         job_id = enqueue(session, NewJob(stage="render", run_key=f"render:{render_id}",
-                                         input_hash=spec_content_hash(spec), clip_id=clip_id))
+                                         input_hash=spec_content_hash(spec), clip_id=clip_id,
+                                         generation_id=clip.generation_id))
         assert job_id is not None
         session.flush()
         session.add(Render(id=render_id, clip_id=clip_id, spec_revision=revision, kind=kind,
@@ -369,8 +373,19 @@ def add_spec_revision(session: Session, clip_id: str, data: dict[str, Any] | str
         clip.current_revision = revision
         clip.status = "rendering"
         session.add(clip)
-        session.commit()
+        if commit:
+            session.commit()
     except BaseException:
-        session.rollback()
+        if commit:
+            session.rollback()
         raise
     return spec, job_id
+
+
+def ready_status(clip: Clip) -> str:
+    """A clip with a valid video: ``needs_attention`` when it carries warnings, else ``ready``."""
+    try:
+        warnings = json.loads(clip.warnings_json or "[]")
+    except ValueError:
+        warnings = [{"code": "corrupt_warnings"}]
+    return "needs_attention" if warnings else "ready"

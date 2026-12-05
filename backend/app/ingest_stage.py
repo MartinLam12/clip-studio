@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from sqlmodel import Session, select
 
-from app import jobs, media, proc
+from app import generations, jobs, media, proc
 from app.files import fsync_dir, fsync_file, sha256_file, write_synced
 from app.jobs import NewJob, Outcome
 from app.media import ChatSource, ChatUnavailable, MediaError, TwitchGqlChat, UrlRejected
@@ -50,20 +50,30 @@ def request_ingest(session: Session, source_url: str) -> tuple[str, int | None]:
     (returns its ID and ``None``).
     """
     vod_url = media.parse_twitch_vod_url(source_url)
-    existing = session.exec(select(Vod).where(Vod.source_url == vod_url.canonical_url, Vod.state != "failed")
-                            .order_by(Vod.created_at.desc())).first()
-    if existing is not None:
-        return existing.id, None
     try:
-        vod = Vod(id=new_id("vod"), source_url=vod_url.canonical_url, platform="twitch", state="importing")
-        session.add(vod)
-        session.flush()
-        job_id = jobs.enqueue(session, NewJob(stage="ingest", run_key=ingest_run_key(vod.id), vod_id=vod.id))
+        vod, job_id = ensure_vod(session, vod_url)
         session.commit()
     except BaseException:
         session.rollback()
         raise
     return vod.id, job_id
+
+
+def ensure_vod(session: Session, vod_url: media.TwitchVod) -> tuple[Vod, int | None]:
+    """The VOD row for an allowlisted URL, created with its ingest job if needed. No commit.
+
+    A VOD already importing or ready for the same canonical URL is reused
+    (job id ``None``); a failed one is not.
+    """
+    existing = session.exec(select(Vod).where(Vod.source_url == vod_url.canonical_url, Vod.state != "failed")
+                            .order_by(Vod.created_at.desc())).first()
+    if existing is not None:
+        return existing, None
+    vod = Vod(id=new_id("vod"), source_url=vod_url.canonical_url, platform="twitch", state="importing")
+    session.add(vod)
+    session.flush()
+    job_id = jobs.enqueue(session, NewJob(stage="ingest", run_key=ingest_run_key(vod.id), vod_id=vod.id))
+    return vod, job_id
 
 
 def chat_status(session: Session, vod_id: str) -> dict:
@@ -174,20 +184,31 @@ class IngestStage:
             v.platform = "twitch"
             v.state = "ready"
             s.add(v)
+            s.flush()
+            # Generations that were waiting for this VOD move on to
+            # transcription in the same transaction (none can be missed).
+            generations.start_waiting(s, vod_id)
 
         return Outcome(apply=apply)
 
     def on_end(self, session: Session, job: Job, status: str) -> None:
         jobs.end_ingest(session, job, status)
+        if job.vod_id is not None and status != "retrying":
+            session.flush()
+            generations.fail_for_vod(session, job.vod_id, status)
 
 
 def remove_unrecorded_ingest_files(data_dir: Path, recorded: set[str]) -> list[Path]:
-    """Audio/chat files renamed into media/ by a worker that died before committing their rows."""
+    """Files renamed into media/ by a worker that died before committing their rows.
+
+    Audio and chat (ingest), fetched sections and transcripts (pipeline).
+    Only ``ast_*`` names the stages create; anything else is left alone.
+    """
     removed = []
     media_dir = data_dir / "media"
     if not media_dir.is_dir():
         return removed
-    for pattern in ("*/audio/ast_*.m4a", "*/chat/ast_*.json"):
+    for pattern in ("*/audio/ast_*.m4a", "*/chat/ast_*.json", "*/source/ast_*", "*/derived/*/words_ast_*.json"):
         for path in media_dir.glob(pattern):
             rel = str(path.relative_to(data_dir))
             if path.is_file() and rel not in recorded:
