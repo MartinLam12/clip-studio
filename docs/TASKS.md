@@ -30,7 +30,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 
 ## Week 3 · Auto-detection
 
-- [ ] W3-S1 Signals: loudness and chat bins, masking, chat lag shift. Tests T24, T26. Spec: "Moment scoring".
+- [x] W3-S1 Signals: loudness and chat bins, masking, chat lag shift. Tests T24, T26. Spec: "Moment scoring".
 - [ ] W3-S2 Fusion with the sqrt(sum w^2) rule, event finding, deduplication. Tests T25, T27, T28, T29.
 - [ ] W3-S3 Windows-only ASR call order, boundary refinement, selection cap. Test T30.
 - [ ] W3-F1 Auto mode fan-out, generation outcomes, cache reuse. Tests T31, T32, T33.

@@ -669,3 +669,32 @@ The profile setup page, the post tracker page, and the posts API they need. Comm
   Either one gives the page frames.
 - Saving a layout marks it confirmed straight away. There is no separate "save as draft" for boxes.
 - I didn't write per-platform URL checks (for example, that a TikTok post URL is on tiktok.com).
+
+## 2026-12-04 W3-S1
+
+### What changed
+- New `backend/app/analysis/signals.py` (pure, deterministic; not yet wired into a job stage, which is W3-F1):
+  - **Bins**: `ceil(duration / 5 s)` from time 0. The last bin is duration-weighted, so chat counts are divided by its covered fraction.
+  - **Chat**: messages per bin minus the mean of the valid bins in the trailing 10 minutes (time window). A bin with no valid history is masked, so bin 0 is always masked. A last bin shorter than 2.5 s is masked for chat (see review).
+  - **Audio**: `decode_pcm16k` (ffmpeg argv, writes `.part` then renames) gives 16 kHz mono WAV. `loudness_bins` reads it one bin at a time and returns mean-square dBFS per bin, with a floor at −70 dB. Bins under 90% covered are NaN, which means masked. The trailing baseline is 120 s.
+  - **Normalize**: z-score over valid bins, clipped to ±5. Fewer than 2 valid bins, or σ < 1e-8, makes the series inactive with every bin masked.
+  - **Chat lag**: `shift_back` is 0–30 s in 5 s steps (default 15 s = 3 bins) and masks the tail. A series with every bin masked after the shift becomes inactive.
+  - `compute_signals(duration_ms, audio_db=None|array, chat_times_ms=None|list, chat_lag_ms)` returns `Signals`. `None` means unavailable, with all bins masked. `to_json`/`from_json` is the `signals.json` format: masked bins are `null`, never 0.
+- Tests:
+  - `tests/unit/test_signals.py` (40, including Hypothesis): T24 signals half (constant, near-constant and empty series are inactive, with numpy warnings raised as errors) and T26 (15 s lag is exactly 3 bins, tail masked).
+  - `tests/integration/test_signals_audio.py` (2): a real AAC file through ffmpeg, where the loud bin is found and a failed decode leaves no file.
+
+### Checks
+- Backend: 594 tests pass. No web, render or UI change, so there are no screenshots and no verify-render run.
+- Review subagent: 1 confirmed bug, plus smaller items. Fixed:
+  1. A 1 ms last bin turned one chat message into 5000/bin and squashed every real burst. That bin is now masked, and there is a regression test.
+  2. `decode_pcm16k` wrote straight to `dst`. It now writes a `.part` file and renames it.
+  3. A wrong WAV format raised `ValueError`. It is now `SignalsError`, like other unreadable audio.
+  4. A shift that masks every bin left the series `active`. It is now inactive.
+  5. Nits: an unused import, mask-aware T26 asserts, and `from_json` now validates the lag.
+
+### Uncertain / not done
+- **T24's other half** ("all weights 0 → no candidates") needs fusion and ranking. It is finished in W3-S2, the same way T03 was finished later.
+- **Audio level**: plain mean-square dBFS, not K-weighted EBU short-term loudness. The spec says "short-term loudness change" but gives no window or weighting. The 120 s audio baseline is my choice; the spec gives 10 min only for chat. Both are worth tuning in Week 4.
+- **Normalize runs before the chat shift**, so σ includes the k bins the shift drops. The effect is minor, and the spec lists the steps in that order.
+- **Audio is assumed to start at VOD time 0** (the full Audio_Only asset, `offset_ms` 0). This is documented on `decode_pcm16k`. Section files are not a valid input.
