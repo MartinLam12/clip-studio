@@ -21,7 +21,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 - [x] W2-A1 ASR benchmark: put ASR behind an interface with a fake adapter for tests. Benchmark candidate local backends that run on this machine on a 2-minute speech sample (time, word timestamps, rough accuracy). Write a recommendation to docs/PROGRESS.md. Do not pick one.
 - [ ] W2-A2 [needs-human] Choose the ASR backend from the W2-A1 recommendation, then implement windows-only transcription with it. Test T16.
 - [x] W2-C1 Word-timed captions from transcript words, highlight colour on the spoken word. Tests T17, T18, T19, using the fake ASR adapter. Run verify-render.
-- [ ] W2-P1 Streamer profile: frames endpoint, profile table, layout fallback rule. Propose face and gameplay rectangles for Lacy by looking at 3 frames from the W1-X1 sections; save them as a draft profile with `confirmed=false` and frame images in tmp/profile/. Test T21.
+- [x] W2-P1 Streamer profile: frames endpoint, profile table, layout fallback rule. Propose face and gameplay rectangles for Lacy by looking at 3 frames from the W1-X1 sections; save them as a draft profile with `confirmed=false` and frame images in tmp/profile/. Test T21.
 - [ ] W2-P2 [needs-human] Look at tmp/profile/ frames and the proposed rectangles; confirm or correct them in the profile page.
 - [ ] W2-M1 API: POST /generations (manual mode with intervals and hook text), GET generation and clips, render and export file serving with Range. Tests T20, T22. Spec: "API and routes".
 - [ ] W2-U1 Web: home page with URL box and "Clip these timestamps" form, results gallery with polling, download buttons. Playwright test T23. Take screenshots of each page into tmp/screens/ and look at them.

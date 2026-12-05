@@ -424,3 +424,51 @@ Word-timed captions from transcript words, built against the fake ASR adapter (W
 - A `no_speech` warning on a clip would make it `needs_attention` (SPEC: valid video with warnings). That is honest but may flag clips that are fine. Decide when W2-M1 wires up clip status.
 - The hallucinated words at a cut-off window end found in W2-A1 are still not handled. That belongs to W2-A2 (pad windows and trim, or drop low-probability words near the end).
 - A word that straddles a cut, or spans two touching segments, appears in both. This follows "intersects and rebases".
+
+## 2026-12-04 W2-P1
+
+Streamer profile table, frames endpoint, layout fallback rule, and a draft Lacy profile.
+
+### What changed
+- **Migration 0002**: adds `streamer_profiles.confirmed` (bool, default false). The spec's data model doesn't list this column; the task asks for it. Layout never uses a draft.
+- **`app/layout.py`**: `decide_layout(profile, source_w, source_h, frames_agree=None)` returns a preset, a reason code and a readable reason. Every fallback is `safe-fit-blur`, with one of these reasons: no profile, a draft, no source size, different geometry (T21), the profile chose safe fit, a missing or invalid box or a box under 2 px, or frames that disagree. "Geometry" means the aspect ratio within 1 %, because boxes are normalized and a 720p rendition of the same stream still fits. Nothing calls it yet; packaging comes in W2-M1.
+- **`app/main.py`** (the first FastAPI app): `GET/POST /profiles`, `GET/PATCH /profiles/{id}`, and `GET /vods/{id}/frames?t=ms,ms,ms`. Errors use `{code, message, retryable}`. The database is migrated on startup, not at import. Profile rules:
+  - Boxes need a source size.
+  - `stacked-facecam` needs both boxes; `talking-head` needs a face box.
+  - In a PATCH, null clears a field.
+  - A PATCH that changes the boxes, the source size or the preset resets `confirmed` to false unless the request also sends `confirmed`.
+  - `rights_confirmed: true/false` sets or clears `rights_confirmed_at`.
+- **`app/frames.py`**: grabs one frame with ffmpeg (argv only, read from a pipe) from a `source` or `section` asset on the VOD timeline, using the renderer's seek rule. The endpoint returns JSON:
+  - `frames[]` with `data:image/jpeg;base64` URLs,
+  - `available` covered ranges, so the UI can pick times,
+  - with no `t`, 3 times spread over the fetched video (one per section when there are three).
+  - At most 3 frames per request. A bad or missing section is skipped; 409 only when none is usable.
+- Dependencies added: `fastapi`, `uvicorn`, and `httpx` (dev).
+
+### Lacy draft profile
+- Saved in `data/app.db` as `prf_1d3e896acc02e5e7`, `confirmed=false`, preset `stacked-facecam`, source 1920x1080:
+  - face `{x:0, y:0, w:0.268, h:0.268}`
+  - game `{x:0.2865, y:0, w:0.427, h:1.0}`
+- Frames are in `tmp/profile/`: 12 frames (2 per W1-X1 section), and the 3 I used with the boxes drawn on (`2946439768_1_55s_boxes.jpg`, `2946439768_2_55s_boxes.jpg`, `2947333708_1_20s_boxes.jpg`, stacked in `sheet_boxes.jpg`). Also `proposal.json`. The helper scripts are `tmp/profile_*.py`.
+- What the frames show:
+  - Lacy's layout is **not fixed**. 5 of 12 frames have the facecam top-left over watched content, with chat at the top right. 3 are full-screen camera. In VOD 2944697080 he watches another streamer's GTA stream (that streamer's own cam) or sits in a game lobby with his cam bottom-left. In one frame his cam is top-right.
+  - The top-left cam is 540x304 px in VOD 2946439768 and 516x290 px in VOD 2947333708. I proposed the smaller box, so on 2946439768 it trims about 25 px right and 14 px bottom.
+  - The game box is the centre column (550–1370 px). It excludes the cam and the chat overlay and holds vertical videos and posts. Chat sometimes overlaps the cam area.
+- For W2-P2: because the layout changes within a stream, a confirmed stacked profile will crop wrongly on full-cam or game segments until the Week 4 face check (T37) exists. Consider whether Lacy's default should be stacked or safe fit.
+
+### Checks
+- Tests: `tests/unit/test_layout.py` (23, including T21 with four other geometries) and `tests/integration/test_api_profiles.py` (33). The frames tests use a fake section with pts starting at 1.0 s and offset 100 s: the flash is lit at VOD 103.05 s and dark at 102.9 s and 103.2 s; times before the first keyframe are rejected. All 452 backend tests pass.
+- No render or UI change, so verify-render and screenshots were not needed. I looked at the profile frames and box overlays myself (above).
+- Review subagent: no blocking defects.
+  - Fixed:
+    - One unreadable section blocked frames for the whole VOD.
+    - The frame timeout returned 503; it is now 409 with `retryable: true`, to stay inside the spec's error set.
+    - Changing the boxes kept `confirmed=true`.
+  - Not changed:
+    - `profile_json` shows a corrupt stored box as null. The API can't store one.
+
+### Uncertain / spec notes
+- **No media work inside a request**: the frames endpoint runs ffprobe on each of the VOD's video assets, then a 1-frame ffmpeg decode for each requested time (at most 3), all inside the request. The spec defines this GET as returning frames, so I took it as an exception.
+- The spec says the endpoint returns "JPEG frames". I return JSON with JPEG data URLs, so one call gives 3 frames plus the covered ranges.
+- A confirmed profile is used even though "sampled frames agree" can't be checked yet (no detector until T37). The reason text says "Frames were not checked."
+- Reading "matches the source geometry" as the aspect ratio is my interpretation.
