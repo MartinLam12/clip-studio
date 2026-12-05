@@ -144,6 +144,26 @@ def normalize_words(raw: Iterable[RawWord], *, duration_ms: int) -> list[AsrWord
     return out
 
 
+WINDOW_TAIL_MS = 500
+
+
+def drop_window_tail(result: AsrResult, *, window_ms: int, at_vod_end: bool,
+                     tail_ms: int = WINDOW_TAIL_MS) -> AsrResult:
+    """Drop words that start in the last ``tail_ms`` of an ASR window, unless the window ends at the VOD end.
+
+    A window cut mid-speech makes whisper invent words in its last moments
+    (W2-A1 found 3-14 of them in the last 0.4 s). Windows are padded ±60 s
+    around what is clipped, so the tail is never inside a clip, except at the
+    VOD end, where the audio really ends and nothing is cut. ``result`` is
+    relative to the window file, which is ``window_ms`` long. A word that
+    starts before the tail and runs into it is kept.
+    """
+    if at_vod_end:
+        return result
+    cut = window_ms - tail_ms
+    return result.model_copy(update={"words": tuple(w for w in result.words if w.start_ms < cut)})
+
+
 @runtime_checkable
 class AsrBackend(Protocol):
     name: str

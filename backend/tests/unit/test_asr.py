@@ -16,6 +16,7 @@ from app.analysis.asr import (
     AsrWord,
     FakeAsr,
     RawWord,
+    drop_window_tail,
     normalize_words,
 )
 from app.proc import Cancelled
@@ -184,3 +185,32 @@ def test_fake_honours_cancel():
     ev.set()
     with pytest.raises(Cancelled):
         FakeAsr([w("a", 0, 10)]).transcribe(WAV, duration_ms=100, cancel=ev)
+
+
+# --- window-tail rule (W2-A2) ---------------------------------------------------
+
+
+def _res(*spans: tuple[int, int]) -> AsrResult:
+    return AsrResult(words=tuple(AsrWord(text=f"w{i}", start_ms=a, end_ms=b) for i, (a, b) in enumerate(spans)),
+                     backend="fake", model="fake-1")
+
+
+def test_tail_words_are_dropped_inside_the_vod():
+    r = drop_window_tail(_res((0, 100), (9_000, 9_400), (9_499, 9_700), (9_700, 9_800), (9_900, 10_000)),
+                         window_ms=10_000, at_vod_end=False)
+    # A start at 9 499 ms is kept even though it runs into the tail; later starts are gone.
+    assert [(w.start_ms, w.end_ms) for w in r.words] == [(0, 100), (9_000, 9_400), (9_499, 9_700)]
+
+
+def test_tail_words_are_kept_at_the_vod_end():
+    src = _res((0, 100), (9_600, 9_900))
+    assert drop_window_tail(src, window_ms=10_000, at_vod_end=True) == src
+
+
+def test_window_shorter_than_the_tail_keeps_nothing_inside_the_vod():
+    assert drop_window_tail(_res((0, 100)), window_ms=400, at_vod_end=False).words == ()
+
+
+def test_tail_rule_keeps_backend_identity_and_empty_result():
+    r = drop_window_tail(_res(), window_ms=10_000, at_vod_end=False)
+    assert r.words == () and r.backend == "fake" and r.model == "fake-1"
