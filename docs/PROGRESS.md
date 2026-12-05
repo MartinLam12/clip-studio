@@ -545,3 +545,67 @@ Manual-mode generations, from the API through to exported clips. Commit `b5d7ba4
 - Until W2-A2, every clip will be `needs_attention` with `asr_failed` (no captions). Until W2-P2 confirms the Lacy profile and the post sets `overrides.profile_id`, every clip is also safe fit.
 - The hook overlay's `end_ms` is the interval length in ms, not rounded to frames. It is valid, and the ASS compiler clamps it to the clip.
 - Not built here: cancel and retry endpoints and download-all (other tasks and weeks), and Host/Origin/CSRF checks (T45, Week 6).
+
+## 2026-12-04 W2-U1
+
+### What changed
+- **Repo hygiene**:
+  - The previous run's "partial work before usage limit" commit (4000544) tracked all of `web/node_modules` (10,537 files), because there was no ignore rule.
+  - `.gitignore` now covers `node_modules/`, `.next/`, `next-env.d.ts` and Playwright outputs.
+  - **Needs you:** run `git rm -r --cached -q web/node_modules && git commit -m "untrack web/node_modules"`. `git rm` is not in this run's allowed commands, so the files are still tracked (and still on disk).
+- **Next.js 16 app in `web/`**:
+  - The browser only calls Next. `/api/*` is rewritten to `$CLIPSTUDIO_API_URL` (default 127.0.0.1:8000), so the API needs no CORS.
+  - `lib/api.ts` holds hand-written types matching `generation_json`, `_clips_json` and `GenerationIn`.
+- **Home page `/`**:
+  - A "Clip these timestamps" form: URL, a timestamps box, a streamer-layout select and the permission checkbox.
+    - The timestamps box takes one clip per line, `start - end [hook text]`. Times are h:mm:ss, m:ss or seconds.
+    - Bad lines are named by line number before anything is sent. API errors (`message`) are shown in the same box.
+  - The "Generate" tab is visible but disabled until Week 3.
+  - A recent-generations list.
+  - One Idempotency-Key per distinct payload, so resending after a network error returns the same generation.
+- **Gallery `/generations/[id]`**:
+  - Polls the generation, then its clips (sequentially), every 2 s, and stops at a final state.
+  - Shows status, stage, progress and generation-level errors.
+  - Each clip card has an inline player (render file), rank, times, hook, status, warnings and failure reason.
+    - **Download** gives the export's `clip.mp4`, falling back to the render if the export is not ready. **Post text** gives `metadata.txt`.
+    - A failed export is labelled.
+  - An unknown id gets a not-found page.
+- **Playwright** (`web/playwright.config.ts`):
+  - Starts `backend/tests/e2e_server.py` (from the previous partial run) on :8001 and `next dev` on :3100.
+  - `e2e/manual-flow.spec.ts` = T23. `e2e/timestamps.spec.ts` holds the parser unit tests.
+  - Installed Playwright's Chromium headless shell (~100 MB, in `~/Library/Caches/ms-playwright`); the task names Playwright.
+- README: a Web section with commands and dependencies.
+
+### Checks
+- **Tests**: 522 backend tests pass (backend unchanged apart from the earlier partial commit). `npm run typecheck` is clean.
+- **Playwright**: all 7 tests pass.
+  - **T23** (24.5 s):
+    - Client errors and an API error (an off-allowlist URL) are shown.
+    - Submitting 5 timestamps lands on the gallery with 5 cards, and the hooks are shown literally (including `{braces}`).
+    - The generation reaches Completed with "5 of 5 clips ready".
+    - All 5 Download links are `/api/exports/{id}/file` and return 200 `video/mp4` with `ftyp`.
+    - A Range request through the proxy returns 206.
+    - A real browser download gives a .mp4.
+    - The inline video loads.
+    - There are no `/api/generations/{id}*` requests in the 5 s after the final state.
+    - No `/clips/` navigation happens, and the home page lists the generation as 5/5 Completed.
+- **Screenshots**: I looked at all of them, at desktop 1280 px and phone 390 px.
+  - Files are `tmp/screens/w2u1-{home,home-errors,gallery-progress,gallery-done,home-recent}-{desktop,phone}.png`.
+  - First pass: on phone the "Ready, check warnings" badge was clipped by the card edge, and on desktop the clip times wrapped mid-range. Fixed by shortening the label to "Check warnings", wrapping the meta row and keeping the times on one line; I re-checked both.
+  - I also turned off Next's dev indicator, which covered the content.
+  - Final look:
+    - Home: form, errors box and recent list are readable at both widths.
+    - Gallery: four columns on desktop and two on phone. 9:16 players show the safe-fit renders with hook and captions.
+    - Progress: a "Queued · Downloading audio and chat" state with placeholder cards.
+- **Review subagent**:
+  1. Polling could stop with a stale clip list, because the generation and clips were fetched in parallel. **Fixed**: they are now fetched sequentially, generation first.
+  2. Nothing tested that polling stops. **Fixed**: the test above.
+  3. The "no editor" assertion cannot fail while no editor exists. Kept as a guard for Week 5.
+  4. "Clips appear as they finish" is only covered by the progress screenshot, because the backend creates all clips up front. Not changed.
+  5. A failed export was invisible. **Fixed**: now labelled.
+
+### Uncertain / not done
+- The Playwright test needs its ports free (8001, 3100) and runs `next dev` (Turbopack), not a production build.
+- `next dev` writes `web/AGENTS.md` (Next's agent notes). It is committed so the tree stays clean.
+- Not built (later tasks): download-all, editor, post logging, cancel and retry buttons, the auto Generate flow, Host/Origin/CSRF (T45).
+- The phone layout uses two columns of small players. One column may suit watching better; it's worth a look at W2-G.
