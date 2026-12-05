@@ -15,10 +15,11 @@ from pathlib import Path
 
 from app import proc
 from app.analysis.asr import AsrResult, AsrWord
+from app.analyze_stage import AnalyzeStage
 from app.caption_words import Transcript
 from app.export import ExportStage
 from app.ingest_stage import IngestStage
-from app.media import ChatUnavailable
+from app.media import ChatMessage, ChatUnavailable
 from app.pipeline import PackageStage, TranscribeStage, YtDlpSections
 from app.render_stage import RenderStage
 
@@ -29,6 +30,29 @@ VOD_S = 60
 def extract_audio(video: Path, out: Path) -> Path:
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:a:0", "-c:a", "copy",
                     str(out)], check=True, timeout=60)
+    return out
+
+
+def synthetic_vod(out_dir: Path, duration_s: int, bursts: list[tuple[int, int]], *, video: bool = True) -> dict:
+    """A VOD for auto mode: quiet pink noise with loud bursts ``(start_s, length_s)``.
+
+    Returns ``{"audio": m4a}`` plus ``{"video": mp4}`` (small 640x360
+    testsrc2 with the same audio) when ``video`` is set. Deterministic (seeded).
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    loud = "+".join(f"between(t,{a},{a + n})*0.9" for a, n in bursts) or "0"
+    audio = out_dir / "audio_only.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi",
+                    "-i", f"anoisesrc=d={duration_s}:c=pink:r=48000:a=0.5:seed=7",
+                    "-af", f"volume='0.02+{loud}':eval=frame", "-c:a", "aac", "-b:a", "64k", str(audio)],
+                   check=True, timeout=120)
+    out = {"audio": audio}
+    if video:
+        out["video"] = out_dir / "vod.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi",
+                        "-i", f"testsrc2=size=640x360:rate=30:duration={duration_s}", "-i", str(audio),
+                        "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
+                        "-c:a", "copy", "-shortest", str(out["video"])], check=True, timeout=300)
     return out
 
 
@@ -88,6 +112,16 @@ class NoChat:
         raise ChatUnavailable("chat replay is off")
 
 
+class FakeChat:
+    """Chat replay with messages at the given VOD times (ms)."""
+
+    def __init__(self, times_ms: list[int]):
+        self.times_ms = sorted(times_ms)
+
+    def fetch(self, video_id, *, cancel):
+        return [ChatMessage(t_ms=t, text="PogChamp") for t in self.times_ms]
+
+
 class FakeTranscriber:
     """A word every 400 ms in each window, in VOD time."""
 
@@ -108,10 +142,12 @@ class FakeTranscriber:
         return Transcript.from_windows(results)
 
 
-def fake_stages(media: dict, *, transcriber=None, render=None) -> tuple[FakeYtDlp, dict]:
-    yt = FakeYtDlp(media)
+def fake_stages(media: dict, *, transcriber=None, render=None, chat=None,
+                duration_s: int = VOD_S) -> tuple[FakeYtDlp, dict]:
+    yt = FakeYtDlp(media, duration_s=duration_s)
     return yt, {
-        "ingest": IngestStage(chat=NoChat(), run=yt, disk_reserve_bytes=0),
+        "ingest": IngestStage(chat=chat or NoChat(), run=yt, disk_reserve_bytes=0),
+        "analyze": AnalyzeStage(transcriber),
         "transcribe": TranscribeStage(transcriber),
         "package": PackageStage(fetcher=YtDlpSections(run=yt, disk_reserve_bytes=0)),
         "render": render or RenderStage(),

@@ -86,13 +86,14 @@ class Stage(Protocol):
 
 
 def default_stages() -> dict[str, Stage]:
+    from app.analyze_stage import AnalyzeStage
     from app.export import ExportStage
     from app.ingest_stage import IngestStage
     from app.pipeline import PackageStage, TranscribeStage
     from app.render_stage import RenderStage
 
-    return {"ingest": IngestStage(), "transcribe": TranscribeStage(), "package": PackageStage(),
-            "render": RenderStage(), "export": ExportStage()}
+    return {"ingest": IngestStage(), "analyze": AnalyzeStage(), "transcribe": TranscribeStage(),
+            "package": PackageStage(), "render": RenderStage(), "export": ExportStage()}
 
 
 class Worker:
@@ -216,7 +217,7 @@ class Worker:
 
         with db.session(self.engine) as s:
             recorded = set(s.exec(select(Asset.relative_path).where(
-                Asset.kind.in_(("audio", "chat", "source", "section", "words")))).all())
+                Asset.kind.in_(("audio", "chat", "source", "section", "words", "signals")))).all())
         for path in remove_unrecorded_ingest_files(self.data_dir, recorded):
             log.warning("removed ingest file with no asset row: %s", path.relative_to(self.data_dir))
 

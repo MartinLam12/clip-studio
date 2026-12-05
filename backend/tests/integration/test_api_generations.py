@@ -115,9 +115,28 @@ def test_ready_vod_queues_transcription_at_once(client, session):
     assert [j.generation_id for j in jobs] == [second["generation_id"]]
 
 
+def test_auto_generation_queues_analysis_once_vod_is_ready(client, session):
+    first = post(client, body(mode="auto", intervals=None), key="a").json()
+    assert session.exec(select(Job).where(Job.stage == "analyze")).all() == []  # VOD still importing
+    gen = session.get(Generation, first["generation_id"])
+    assert gen.mode == "auto" and gen.state == "queued"
+    assert session.exec(select(Clip)).all() == [] and session.exec(select(Candidate)).all() == []
+    vod = session.get(Vod, first["vod_id"])
+    vod.state, vod.duration_ms = "ready", 3_600_000
+    session.add(vod)
+    session.commit()
+    second = post(client, body(mode="auto", intervals=None), key="b").json()
+    jobs = session.exec(select(Job).where(Job.stage == "analyze")).all()
+    assert [(j.generation_id, j.run_key) for j in jobs] == [
+        (second["generation_id"], f"analyze:{second['generation_id']}")]
+    assert session.exec(select(Job).where(Job.stage == "transcribe")).all() == []
+
+
 @pytest.mark.parametrize("b, code", [
     (body(permission_confirmed=False), "permission_required"),
-    (body(mode="auto"), "mode_unavailable"),
+    (body(mode="auto"), "intervals_not_allowed"),
+    (body(mode="auto", intervals=None, overrides={"profile_id": "prf_nope"}), "unknown_profile"),
+    (body(overrides={"threshold": 2.0}), "overrides_auto_only"),
     (body(intervals=[]), "intervals_required"),
     (body(intervals=None), "intervals_required"),
     (body(source_url=None), "source_required"),

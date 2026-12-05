@@ -201,14 +201,16 @@ class IngestStage:
 def remove_unrecorded_ingest_files(data_dir: Path, recorded: set[str]) -> list[Path]:
     """Files renamed into media/ by a worker that died before committing their rows.
 
-    Audio and chat (ingest), fetched sections and transcripts (pipeline).
+    Audio and chat (ingest), fetched sections and transcripts (pipeline),
+    signals (analyze).
     Only ``ast_*`` names the stages create; anything else is left alone.
     """
     removed = []
     media_dir = data_dir / "media"
     if not media_dir.is_dir():
         return removed
-    for pattern in ("*/audio/ast_*.m4a", "*/chat/ast_*.json", "*/source/ast_*", "*/derived/*/words_ast_*.json"):
+    for pattern in ("*/audio/ast_*.m4a", "*/chat/ast_*.json", "*/source/ast_*", "*/derived/*/words_ast_*.json",
+                    "*/derived/*/signals_ast_*.json"):
         for path in media_dir.glob(pattern):
             rel = str(path.relative_to(data_dir))
             if path.is_file() and rel not in recorded:

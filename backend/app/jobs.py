@@ -214,6 +214,10 @@ def request_cancel(session: Session, job_id: int) -> str:
             end_export(session, job, "cancelled")
         elif job.stage == "ingest" and job.status == "cancelled":
             end_ingest(session, job, "cancelled")
+        elif job.stage == "analyze" and job.status == "cancelled":
+            from app.generations import end_analysis  # generations imports this module
+
+            end_analysis(session, job.generation_id, "cancelled")
         session.commit()
     except BaseException:
         session.rollback()

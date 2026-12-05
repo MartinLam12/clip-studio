@@ -6,9 +6,10 @@
     (backend not chosen yet), so the default transcriber reports every window
     as failed with a clear message: clips still render, without captions and
     with the ``asr_failed`` warning (ASR failure is a warning, not a crash).
-    The transcript is written as a ``words`` asset under
-    ``media/{vod}/derived/{input_hash}/``; a complete transcript with the same
-    input hash is reused. Then one ``package`` job per clip is queued.
+    Each window's transcript is its own ``words`` asset under
+    ``media/{vod}/derived/{input_hash}/`` (:func:`transcribe_windows`, shared
+    with auto mode); a complete transcript of the same window is reused.
+    Then one ``package`` job per clip is queued.
 
 ``package`` (one job per clip, pipeline steps 6-8)
     Finds a fetched video asset that covers the interval, or fetches a
@@ -44,11 +45,12 @@ from app.packager import PinnedFont, PinnedSource, package
 from app.worker import JobContext, JobError
 
 SECTION_PAD_MS = 5_000
-WORDS_SCHEMA_VERSION = 1
+WORDS_SCHEMA_VERSION = 2  # 2: one words asset per ASR window (was one per window set)
 VIDEO_KINDS = ("source", "section")
 HALF_FRAME_MS = 17
 DEFAULT_SECTION_KBPS = 8000  # 1080p60 measured ~6 Mbps in W1-X1; estimate high
 NO_ASR_MESSAGE = "No ASR backend is set up yet (W2-A2), so there is no transcript."
+NOT_COVERED = "ASR returned nothing for this part of the window"
 
 
 # --- transcription --------------------------------------------------------
@@ -74,9 +76,58 @@ class NoAsr:
                           failed=tuple(FailedWindow(start_ms=a, end_ms=b, error=NO_ASR_MESSAGE) for a, b in windows))
 
 
-def _canonical_hash(data: dict[str, Any]) -> str:
+def canonical_hash(data: dict[str, Any]) -> str:
     text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def cached_asset(ctx: JobContext, kind: str, input_hash: str, *, complete_only: bool = False) -> Asset | None:
+    """A ready ``kind`` asset under ``derived/{input_hash}/`` whose DB row, metadata and file agree."""
+    with ctx.session() as s:
+        rows = s.exec(select(Asset).where(Asset.kind == kind, Asset.state == "ready",
+                                          Asset.relative_path.contains(f"/derived/{input_hash}/"))
+                      .order_by(Asset.id)).all()
+        for a in rows:
+            meta = json.loads(a.metadata_json or "{}")
+            if meta.get("input_hash") != input_hash or (complete_only and not meta.get("complete")):
+                continue
+            path = resolve_data_path(ctx.data_dir, a.relative_path)
+            if path.is_file() and path.stat().st_size == a.size_bytes and sha256_file(path) == a.sha256:
+                s.expunge(a)
+                return a
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class NewAsset:
+    """A file already renamed into media/; its row is written with the job's success."""
+
+    id: str
+    vod_id: str
+    kind: str
+    relative_path: str
+    sha256: str
+    size_bytes: int
+    meta: dict[str, Any]
+
+    def row(self) -> Asset:
+        return Asset(id=self.id, vod_id=self.vod_id, kind=self.kind, relative_path=self.relative_path,
+                     sha256=self.sha256, size_bytes=self.size_bytes, metadata_json=json.dumps(self.meta, sort_keys=True))
+
+
+def publish_derived(ctx: JobContext, tmp: Path, *, vod_id: str, kind: str, input_hash: str,
+                    meta: dict[str, Any]) -> NewAsset:
+    """Rename a finished temp file into ``media/{vod}/derived/{input_hash}/``. The row is the caller's."""
+    asset_id = new_id("ast")
+    rel = PurePosixPath("media", vod_id, "derived", input_hash, f"{kind}_{asset_id}.json")
+    sha, size = sha256_file(tmp), tmp.stat().st_size
+    if ctx.cancel.is_set():
+        raise proc.Cancelled("cancelled before publish")
+    dst = ctx.data_dir / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(tmp, dst)
+    fsync_dir(dst.parent)
+    return NewAsset(asset_id, vod_id, kind, str(rel), sha, size, {"input_hash": input_hash, **meta})
 
 
 def load_transcript(data_dir: Path, asset: Asset | None) -> Transcript:
@@ -87,6 +138,102 @@ def load_transcript(data_dir: Path, asset: Asset | None) -> Transcript:
         raise JobError("words_missing", f"transcript asset {asset.id} is missing or changed")
     raw = json.loads(path.read_text())
     return Transcript.model_validate(raw["transcript"])
+
+
+def merge_transcripts(parts: list[Transcript]) -> Transcript:
+    """Transcripts of separate (non-overlapping) ASR windows as one."""
+    return Transcript(windows=tuple(sorted((w for t in parts for w in t.windows), key=lambda w: w.start_ms)),
+                      words=tuple(sorted((w for t in parts for w in t.words), key=lambda w: (w.start_ms, w.end_ms))),
+                      failed=tuple(sorted((w for t in parts for w in t.failed), key=lambda w: w.start_ms)))
+
+
+def _part_of(t: Transcript, a: int, b: int) -> Transcript:
+    """The part of ``t`` inside window ``[a, b)``.
+
+    Any stretch of the window ASR said nothing about (neither transcribed nor
+    failed) is added as failed, so a partly covered window is never cached
+    as complete.
+    """
+    windows = tuple(w for w in t.windows if a <= w.start_ms and w.end_ms <= b)
+    failed = [w for w in t.failed if a <= w.start_ms and w.end_ms <= b]
+    words = tuple(w for w in t.words if any(x.start_ms <= w.start_ms and w.end_ms <= x.end_ms for x in windows))
+    pos = a
+    for x in sorted((*windows, *failed), key=lambda x: x.start_ms):
+        if x.start_ms > pos:
+            failed.append(FailedWindow(start_ms=pos, end_ms=x.start_ms, error=NOT_COVERED))
+        pos = max(pos, x.end_ms)
+    if pos < b:
+        failed.append(FailedWindow(start_ms=pos, end_ms=b, error=NOT_COVERED))
+    return Transcript(windows=windows, words=words, failed=tuple(sorted(failed, key=lambda x: x.start_ms)))
+
+
+@dataclass(frozen=True, slots=True)
+class WindowsResult:
+    transcript: Transcript
+    asset_ids: list[str]  # one words asset per window, in window order
+    new_assets: list[NewAsset]
+    transcribed: list[tuple[int, int]]  # windows ASR actually ran on (not cached)
+
+
+def transcribe_windows(ctx: JobContext, transcriber: Transcriber, *, vod_id: str, audio_rel: str, audio_sha: str,
+                       windows: list[tuple[int, int]]) -> WindowsResult:
+    """ASR on ``windows`` with one cached ``words`` asset per window (docs/SPEC.md "Cache keys").
+
+    A window whose complete transcript is cached (same audio, window and
+    transcriber) is reused; ASR runs once, on the others only. A failed
+    window is stored, so its clips say why they have no captions, but never
+    reused. An ASR crash fails every window it was given (a warning, not a
+    crash). Files are published here; the caller writes the rows with its
+    success.
+    """
+    identity = transcriber.identity()
+    keys = {w: canonical_hash({"stage": "asr", "schema_version": WORDS_SCHEMA_VERSION, "audio_sha256": audio_sha,
+                               "window": list(w), "transcriber": identity}) for w in windows}
+    found: dict[tuple[int, int], Asset] = {}
+    for w in windows:
+        a = cached_asset(ctx, "words", keys[w], complete_only=True)
+        if a is not None:
+            found[w] = a
+    missing = [w for w in windows if w not in found]
+    fresh: Transcript | None = None
+    if missing:
+        audio_path = resolve_data_path(ctx.data_dir, audio_rel)
+        # The result is cached under audio_sha: the file must be those bytes.
+        if not audio_path.is_file() or sha256_file(audio_path) != audio_sha:
+            raise JobError("audio_missing", f"audio file is missing or changed: {audio_rel}")
+        try:
+            fresh = transcriber.transcribe(ctx, audio_path, missing)
+        except proc.Cancelled:
+            raise
+        except Exception as e:  # ASR failure is a warning, not a crash: clips render without captions
+            error = f"ASR failed: {type(e).__name__}: {e}"[:2_000]
+            fresh = Transcript(windows=(), words=(), failed=tuple(
+                FailedWindow(start_ms=a, end_ms=b, error=error) for a, b in missing))
+        for x in (*fresh.windows, *fresh.failed):
+            if not any(a <= x.start_ms and x.end_ms <= b for a, b in missing):
+                raise JobError("asr_invalid", f"ASR returned window [{x.start_ms}, {x.end_ms}) it was not asked for")
+
+    parts: list[Transcript] = []
+    asset_ids: list[str] = []
+    new_assets: list[NewAsset] = []
+    for i, w in enumerate(windows):
+        if w in found:
+            part = load_transcript(ctx.data_dir, found[w])
+            asset_ids.append(found[w].id)
+        else:
+            assert fresh is not None
+            part = _part_of(fresh, *w)
+            tmp = ctx.tmp_dir / f"words_{i}.json"
+            write_synced(tmp, json.dumps({"schema_version": WORDS_SCHEMA_VERSION, "input_hash": keys[w],
+                                          "window": list(w), "transcript": part.model_dump(mode="json")},
+                                         ensure_ascii=False))
+            new = publish_derived(ctx, tmp, vod_id=vod_id, kind="words", input_hash=keys[w], meta={
+                "complete": not part.failed, "window": list(w), "failed": len(part.failed),
+                "words": len(part.words), "transcriber": identity})
+            new_assets.append(new)
+            asset_ids.append(new.id)
+        parts.append(part)
+    return WindowsResult(merge_transcripts(parts), asset_ids, new_assets, missing)
 
 
 class TranscribeStage:
@@ -115,50 +262,16 @@ class TranscribeStage:
             clip_ids = [c.id for c in s.exec(select(Clip).where(Clip.generation_id == gen.id)).all()]
 
         windows = merge_windows([(i["start_ms"], i["end_ms"]) for i in items], duration_ms)
-        input_hash = _canonical_hash({"stage": "asr", "schema_version": WORDS_SCHEMA_VERSION, "audio_sha256": audio_sha,
-                                      "windows": windows, "transcriber": self.transcriber.identity()})
-        cached = self._cached(ctx, input_hash)
-        new_asset: tuple[str, str, str, int, dict] | None = None
-        if cached is not None:
-            words_asset_id = cached
-        else:
-            audio_path = resolve_data_path(ctx.data_dir, audio_rel)
-            if not audio_path.is_file():
-                raise JobError("audio_missing", f"audio file is missing: {audio_rel}")
-            try:
-                transcript = self.transcriber.transcribe(ctx, audio_path, windows)
-            except proc.Cancelled:
-                raise
-            except Exception as e:  # ASR failure is a warning, not a crash: clips render without captions
-                error = f"ASR failed: {type(e).__name__}: {e}"[:2_000]
-                transcript = Transcript(windows=(), words=(), failed=tuple(
-                    FailedWindow(start_ms=a, end_ms=b, error=error) for a, b in windows))
-            words_asset_id = new_id("ast")
-            rel = PurePosixPath("media", vod_id, "derived", input_hash, f"words_{words_asset_id}.json")
-            tmp = ctx.tmp_dir / "words.json"
-            write_synced(tmp, json.dumps({"schema_version": WORDS_SCHEMA_VERSION, "input_hash": input_hash,
-                                          "transcript": transcript.model_dump(mode="json")}, ensure_ascii=False))
-            meta = {"input_hash": input_hash, "complete": not transcript.failed,
-                    "windows": len(windows), "failed": len(transcript.failed), "words": len(transcript.words),
-                    "transcriber": self.transcriber.identity()}
-            sha, size = sha256_file(tmp), tmp.stat().st_size
-            if ctx.cancel.is_set():
-                raise proc.Cancelled("cancelled before publish")
-            dst = ctx.data_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(tmp, dst)
-            fsync_dir(dst.parent)
-            new_asset = (words_asset_id, str(rel), sha, size, meta)
+        res = transcribe_windows(ctx, self.transcriber, vod_id=vod_id, audio_rel=audio_rel, audio_sha=audio_sha,
+                                 windows=windows)
 
         def apply(s: Session) -> None:
-            if new_asset is not None:
-                aid, rel_path, sha, size, meta = new_asset
-                s.add(Asset(id=aid, vod_id=vod_id, kind="words", relative_path=rel_path, sha256=sha,
-                            size_bytes=size, metadata_json=json.dumps(meta, sort_keys=True)))
-                s.flush()
+            for new in res.new_assets:
+                s.add(new.row())
+            s.flush()
             g = s.get(Generation, gen_id, populate_existing=True)
             sel = generations.selection(g)
-            sel["words_asset_id"] = words_asset_id
+            sel["words_asset_ids"] = res.asset_ids
             g.selection_json = json.dumps(sel, sort_keys=True)
             s.add(g)
 
@@ -166,21 +279,6 @@ class TranscribeStage:
                             generation_id=gen_id, vod_id=vod_id, clip_id=i["clip_id"])
                      for i in items if i["clip_id"] in clip_ids]
         return Outcome(apply=apply, next_jobs=next_jobs)
-
-    @staticmethod
-    def _cached(ctx: JobContext, input_hash: str) -> str | None:
-        """A complete transcript with this input hash whose row and file agree."""
-        with ctx.session() as s:
-            rows = s.exec(select(Asset).where(Asset.kind == "words", Asset.state == "ready",
-                                              Asset.relative_path.contains(f"/derived/{input_hash}/"))).all()
-            for a in rows:
-                meta = json.loads(a.metadata_json or "{}")
-                if meta.get("input_hash") != input_hash or not meta.get("complete"):
-                    continue
-                path = resolve_data_path(ctx.data_dir, a.relative_path)
-                if path.is_file() and path.stat().st_size == a.size_bytes and sha256_file(path) == a.sha256:
-                    return a.id
-        return None
 
     def on_end(self, session: Session, job: Job, status: str) -> None:
         if status != "retrying":
@@ -312,8 +410,12 @@ class PackageStage:
             s.commit()
             profile_id = generations.settings(gen).get("profile_id") or vod.profile_id
             profile = s.get(StreamerProfile, profile_id) if profile_id else None
-            words_id = generations.selection(gen).get("words_asset_id")
-            words_asset = s.get(Asset, words_id) if words_id else None
+            words_assets = []
+            for words_id in generations.words_asset_ids(generations.selection(gen)):
+                a = s.get(Asset, words_id)
+                if a is None:
+                    raise JobError("words_missing", f"transcript asset {words_id} has no row")
+                words_assets.append(a)
             videos = [_Video(a.id, a.sha256, a.offset_ms or 0, json.loads(a.metadata_json or "{}"))
                       for a in s.exec(select(Asset).where(Asset.vod_id == vod.id, Asset.kind.in_(VIDEO_KINDS),
                                                           Asset.state == "ready")
@@ -362,7 +464,7 @@ class PackageStage:
                               duration_ms=video.meta["duration_ms"], width=video.meta["width"],
                               height=video.meta["height"])
         decision = decide_layout(profile, source.width, source.height)
-        transcript = load_transcript(ctx.data_dir, words_asset)
+        transcript = merge_transcripts([load_transcript(ctx.data_dir, a) for a in words_assets])
         try:
             packaged = package(clip_id=clip_id, source=source, start_ms=start_ms, end_ms=end_ms, decision=decision,
                                transcript=transcript, font=font, hook_text=item.get("hook_text"), credit=credit)

@@ -136,10 +136,6 @@ def check_key(key: str | None) -> str:
 
 
 def _validate(session: Session, body: GenerationIn) -> tuple[media.TwitchVod, StreamerProfile | None]:
-    # No worker handles the ``analyze`` stage until W3-F1 adds app.analyze_stage;
-    # accepting auto mode before then would queue a job that fails as unknown_stage.
-    if body.mode == "auto":
-        raise RequestError(422, "mode_unavailable", "auto mode is not built yet (Week 3); use mode 'manual'")
     if body.import_path is not None:
         raise RequestError(422, "import_unavailable", "local imports are not supported yet; send a source_url")
     if body.source_url is None:
@@ -370,6 +366,23 @@ def exports_active(session: Session, generation_id: str) -> bool:
                        .join(Clip, Clip.id == Render.clip_id)
                        .where(Clip.generation_id == generation_id, Export.status.in_(("pending", "running")))).first()
     return row is not None
+
+
+def end_analysis(session: Session, generation_id: str | None, status: str) -> None:
+    """An auto generation's analyze job ended without success. No commit.
+
+    Without a frozen selection there are no clips to derive a state from, so
+    the generation ends ``failed`` (or ``cancelled``). ``retrying``: a retry
+    row is queued, nothing ends yet.
+    """
+    if status == "retrying" or generation_id is None:
+        return
+    gen = session.get(Generation, generation_id, populate_existing=True)
+    if gen is None or selection(gen).get("frozen"):
+        return
+    gen.state = "cancelled" if status == "cancelled" else "failed"
+    gen.finished_at = now_ms()
+    session.add(gen)
 
 
 def fail_for_vod(session: Session, vod_id: str, status: str) -> None:
