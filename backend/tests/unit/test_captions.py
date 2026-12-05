@@ -137,7 +137,7 @@ def test_whitespace_only_text_draws_nothing():
 
 
 def test_words_upper_cased_grouped_and_one_highlighted_per_event():
-    words = [word(w, 100 + 400 * i, 450 + 400 * i) for i, w in enumerate(["wait", "what", "was", "that", "no"])]
+    words = [word(w, 100 + 400 * i, 500 + 400 * i) for i, w in enumerate(["wait", "what", "was", "that", "no"])]
     spec = make_spec("talking-head", [(0, 5_000)], words=words)
     events = dialogues(compile_ass(spec, FONT))
     lines = [override_blocks(t)[1] for _, _, _, t in events]
@@ -199,10 +199,15 @@ def test_a_pause_starts_a_new_line():
     assert [override_blocks(t)[1] for *_, t in dialogues(compile_ass(spec, FONT))] == ["A", "B"]
 
 
-def test_word_shown_until_the_next_word_of_its_line_starts():
+def test_word_lit_only_inside_its_interval_and_line_held_unlit_through_a_pause():
+    # a: frames 0-9 (0-300 ms), pause 9-15, b: frames 15-24 (500-800 ms).
     spec = make_spec("talking-head", [(0, 5_000)], words=[word("a", 0, 300), word("b", 500, 800)])
     events = dialogues(compile_ass(spec, FONT))
-    assert [(s, e) for s, e, *_ in events] == [("0:00:00.00", "0:00:00.48"), ("0:00:00.48", "0:00:00.78")]
+    assert [(s, e) for s, e, *_ in events] == [("0:00:00.00", "0:00:00.28"), ("0:00:00.28", "0:00:00.48"),
+                                               ("0:00:00.48", "0:00:00.78")]
+    lit = [re.findall(r"\{\\1c&H4DE1FF&\}([^{]*)\{", t) for *_, t in events]
+    assert lit == [["A"], [], ["B"]]
+    assert {override_blocks(t)[1] for *_, t in events} == {"A B"}
 
 
 def test_words_shorter_than_a_frame_stay_in_their_line():

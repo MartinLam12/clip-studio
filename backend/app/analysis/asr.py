@@ -10,13 +10,18 @@ Contract
   start of that file*. Mapping to VOD time is the caller's job (W2-A2, T16).
 * ``words == ()`` means the backend ran and found no speech (confirmed silence).
   Any failure raises :class:`AsrError` instead. The two must never be confused:
-  silence renders without captions silently, failure renders without captions
-  *with a warning* (T19).
+  both render without captions, with different warnings (``no_speech`` vs
+  ``asr_failed``, see :mod:`app.caption_words`, T19).
 * Cancel raises :class:`app.proc.Cancelled`.
 
 Real adapters turn their raw output into words with :func:`normalize_words`, so
 every backend's words are trimmed, finite, inside the file, ordered and
 non-overlapping.
+
+Some backends split one written word into tokens ("502" + ",000", "y" +
+"'all"). The adapter knows its own convention (whisper marks a new word with a
+leading space) and sets ``joins_previous`` on a token that continues the word
+before it; captions join such tokens back into one word.
 """
 
 from __future__ import annotations
@@ -44,6 +49,8 @@ class AsrWord(BaseModel):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(ge=0)
     prob: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    # This token continues the previous word (no space between them).
+    joins_previous: bool = False
 
     @field_validator("text", mode="before")
     @classmethod
@@ -91,6 +98,7 @@ class RawWord:
     start_s: float
     end_s: float
     prob: float | None = None
+    joins_previous: bool = False
 
 
 def _finite(x: object) -> bool:
@@ -105,10 +113,14 @@ def normalize_words(raw: Iterable[RawWord], *, duration_ms: int) -> list[AsrWord
     into a zero-length one, and pushes a word that starts before the previous
     one ends to that end. A probability outside [0, 1] becomes None.
     Raw words are taken in the order given (backends emit them in time order).
+    ``joins_previous`` is kept only when the raw word just before was kept, so
+    a token never joins onto a different word than the one it followed.
     """
     out: list[AsrWord] = []
     prev_end = 0
+    prev_kept = False
     for r in raw:
+        kept, prev_kept = prev_kept, False
         text = r.text.strip() if isinstance(r.text, str) else ""
         if not text or not _finite(r.start_s) or not _finite(r.end_s):
             continue
@@ -124,8 +136,10 @@ def normalize_words(raw: Iterable[RawWord], *, duration_ms: int) -> list[AsrWord
         end = min(max(end, start), duration_ms)
         start = min(start, end)
         prob = r.prob if _finite(r.prob) and 0.0 <= r.prob <= 1.0 else None  # type: ignore[operator]
-        out.append(AsrWord(text=text, start_ms=start, end_ms=end, prob=prob))
+        joins = bool(r.joins_previous) and kept
+        out.append(AsrWord(text=text, start_ms=start, end_ms=end, prob=prob, joins_previous=joins))
         prev_end = end
+        prev_kept = True
     return out
 
 
@@ -181,7 +195,8 @@ class FakeAsr:
         if callable(self._script):
             raw = list(self._script(wav_path, duration_ms))
         else:
-            raw = [RawWord(x.text, x.start_ms / 1000, x.end_ms / 1000, x.prob) for x in self._script]
+            raw = [RawWord(x.text, x.start_ms / 1000, x.end_ms / 1000, x.prob, x.joins_previous)
+                   for x in self._script]
         # Both paths go through normalize_words, so the fake keeps the same
         # in-file, ordered contract a real adapter does.
         words = normalize_words(raw, duration_ms=duration_ms)

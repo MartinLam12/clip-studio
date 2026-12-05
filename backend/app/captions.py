@@ -18,11 +18,10 @@ Captions: words are mapped to output time through the frame-quantized
 timeline, upper-cased and grouped into lines of up to ``max_words`` words. A
 group never spans a cut or a pause of more than ``CAPTION_GAP_MS``. Each word
 gets its own event showing the whole line with that word in the highlight
-colour; the event lasts until the next word of the line starts (or, for the
-last word, until it ends), so the highlight stays on a word through a short
-pause inside its line. A word shorter than a frame gets one frame. Event
-times sit between frames, so a word is visible on exactly the output frames
-whose time lies in its interval.
+colour, on exactly the output frames whose time lies in its interval (T17).
+Through a short pause inside a line the line stays on screen with no word
+lit. A word shorter than a frame gets one frame. Event times sit between
+frames (see :func:`frame_cs`).
 
 Hook: one event per overlay, top-centred at its anchor, bold, on a dark box.
 """
@@ -159,13 +158,18 @@ def caption_events(spec: ClipSpec) -> list[Event]:
     x = round(style.anchor_x * spec.output.width)
     y = round(style.anchor_y * spec.output.height)
     events = []
+    pos = f"{{\\pos({x},{y})}}"
     for group in group_words(word_frames(spec), style.max_words):
         for k, w in enumerate(group):
-            end = group[k + 1].first if k + 1 < len(group) else w.end
-            if end <= w.first:  # the next word starts on the same frame: it wins
-                continue
-            parts = [f"{{\\1c{hl}}}{o.text}{{\\1c{base}}}" if j == k else o.text for j, o in enumerate(group)]
-            events.append(Event(w.first, end, "Caption", f"{{\\pos({x},{y})}}" + " ".join(parts)))
+            nxt = group[k + 1].first if k + 1 < len(group) else None
+            # Lit only inside its own interval, and never past the next word's start.
+            end = w.end if nxt is None else min(w.end, nxt)
+            if end > w.first:  # else the next word starts on the same frame: it wins
+                parts = [f"{{\\1c{hl}}}{o.text}{{\\1c{base}}}" if j == k else o.text for j, o in enumerate(group)]
+                events.append(Event(w.first, end, "Caption", pos + " ".join(parts)))
+            if nxt is not None and nxt > max(end, w.first):
+                # A short pause inside the line: the line stays, no word is lit.
+                events.append(Event(max(end, w.first), nxt, "Caption", pos + " ".join(o.text for o in group)))
     return events
 
 
