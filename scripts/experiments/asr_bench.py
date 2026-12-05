@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import resource
 import statistics
@@ -34,8 +35,8 @@ from pathlib import Path
 
 def _wav_seconds(path: Path) -> float:
     with wave.open(str(path)) as w:
-        if w.getframerate() != 16000 or w.getnchannels() != 1:
-            raise SystemExit("sample must be 16 kHz mono WAV")
+        if w.getframerate() != 16000 or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise SystemExit("sample must be 16 kHz mono 16-bit PCM WAV")
         return w.getnframes() / w.getframerate()
 
 
@@ -133,6 +134,7 @@ def _peak_rss_mb() -> float:
 
 def cmd_run(a: argparse.Namespace) -> None:
     opts = json.loads(a.opts)
+    opts.setdefault("language", a.language)  # whisperx loads its models per language
     wav = Path(a.wav)
     dur = _wav_seconds(wav)
     load, run = BACKENDS[a.backend](a.model, opts)
@@ -223,7 +225,7 @@ def cmd_compare(a: argparse.Namespace) -> None:
         dts = sorted(abs(ref_toks[i][1] - toks[j][1]) * 1000 for i, j in pairs
                      if ref_toks[i][1] == ref_toks[i][1] and toks[j][1] == toks[j][1])
         med = statistics.median(dts) if dts else float("nan")
-        p90 = dts[int(0.9 * (len(dts) - 1))] if dts else float("nan")
+        p90 = dts[min(len(dts) - 1, math.ceil(0.9 * len(dts)) - 1)] if dts else float("nan")
         warm = min(r["transcribe_s"])
         print(f"{tag:42} {r['load_s']:7.1f} {warm:7.1f} {warm / r['audio_s']:6.3f} {r['peak_rss_mb']:7.0f} "
               f"{len(toks):6d} {wer:6.1f} {med:11.0f} {p90:7.0f} {_sanity(r['words'], r['audio_s'])}")

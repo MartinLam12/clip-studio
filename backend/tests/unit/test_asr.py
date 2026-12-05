@@ -92,12 +92,30 @@ def test_normalize_drops_non_finite_times_and_bad_probs():
     assert [(x.text, x.prob) for x in out] == [("b", None)]
 
 
+def test_normalize_handles_shapes_seen_in_the_benchmark():
+    # Taken from W2-A1 runs on a 120 s window cut mid-word: whisper.cpp emits an
+    # empty token; whisper DTW backends pile hallucinated words at the file end.
+    raw = [
+        RawWord(" world.", 114.9, 115.5, 0.9),
+        RawWord("", 115.6, 115.6, None),
+        RawWord(" minutes.", 119.2, 119.6, 0.8),
+        RawWord(" I", 119.6, 119.6, 0.1),
+        RawWord(" have", 119.6, 119.62, 0.1),
+        RawWord(" a", 119.6, 119.6, 0.1),
+        RawWord(" you.", 120.0, 120.04, 0.1),  # starts exactly at the end: dropped
+    ]
+    out = normalize_words(raw, duration_ms=120_000)
+    assert [x.text for x in out] == ["world.", "minutes.", "I", "have", "a"]
+    assert [x.start_ms for x in out] == [114_900, 119_200, 119_600, 119_600, 119_620]
+    AsrResult(words=tuple(out), backend="x", model="m")
+
+
 @given(
     st.lists(
         st.tuples(
             st.text(min_size=0, max_size=6),
-            st.one_of(st.floats(min_value=-5, max_value=200), st.sampled_from([math.nan, math.inf])),
-            st.one_of(st.floats(min_value=-5, max_value=200), st.sampled_from([math.nan, -math.inf])),
+            st.one_of(st.floats(min_value=-5, max_value=200), st.floats(), st.sampled_from([math.nan, math.inf])),
+            st.one_of(st.floats(min_value=-5, max_value=200), st.floats(), st.sampled_from([math.nan, -math.inf])),
             st.one_of(st.none(), st.floats(allow_nan=True)),
         ),
         max_size=30,
@@ -108,7 +126,8 @@ def test_normalize_always_yields_a_valid_result(raw, duration_ms):
     words = normalize_words([RawWord(*r) for r in raw], duration_ms=duration_ms)
     AsrResult(words=tuple(words), backend="x", model="m")  # validates order and overlap
     for x in words:
-        assert 0 <= x.start_ms <= x.end_ms <= duration_ms
+        assert 0 <= x.start_ms < duration_ms
+        assert x.start_ms <= x.end_ms <= duration_ms
         assert x.text
 
 
@@ -143,6 +162,21 @@ def test_fake_callable_script_and_duration_clamp():
 
     res = FakeAsr(script).transcribe(WAV, duration_ms=1500)
     assert [(x.start_ms, x.end_ms) for x in res.words] == [(0, 1500)]
+
+
+def test_fake_fixed_script_is_held_to_the_window_too():
+    res = FakeAsr([w("a", 0, 5000), w("b", 6000, 7000)]).transcribe(WAV, duration_ms=1000)
+    assert [(x.text, x.start_ms, x.end_ms) for x in res.words] == [("a", 0, 1000)]
+
+
+def test_normalize_huge_finite_times_do_not_crash():
+    out = normalize_words([RawWord("a", 0.1, 1e307), RawWord("b", 1e306, 1e307)], duration_ms=1000)
+    assert [(x.text, x.start_ms, x.end_ms) for x in out] == [("a", 100, 1000)]
+
+
+def test_normalize_drops_a_word_pushed_to_the_file_end():
+    out = normalize_words([RawWord("a", 0.0, 1.0), RawWord("b", 0.5, 0.9)], duration_ms=1000)
+    assert [x.text for x in out] == ["a"]
 
 
 def test_fake_honours_cancel():

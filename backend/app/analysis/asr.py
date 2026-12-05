@@ -112,11 +112,15 @@ def normalize_words(raw: Iterable[RawWord], *, duration_ms: int) -> list[AsrWord
         text = r.text.strip() if isinstance(r.text, str) else ""
         if not text or not _finite(r.start_s) or not _finite(r.end_s):
             continue
-        start = round(r.start_s * 1000)
-        end = round(r.end_s * 1000)
+        # Bound the seconds first so a huge finite time cannot overflow round().
+        lim = duration_ms / 1000 + 1.0
+        start = round(min(max(r.start_s, -1.0), lim) * 1000)
+        end = round(min(max(r.end_s, -1.0), lim) * 1000)
         if start >= duration_ms or end < 0:
             continue
         start = max(start, 0, prev_end)
+        if start >= duration_ms:  # pushed to the file end by an earlier word
+            continue
         end = min(max(end, start), duration_ms)
         start = min(start, end)
         prob = r.prob if _finite(r.prob) and 0.0 <= r.prob <= 1.0 else None  # type: ignore[operator]
@@ -149,8 +153,8 @@ class FakeAsr:
     """Test adapter: returns scripted words, or fails, without running a model.
 
     ``script`` is either a fixed list of :class:`AsrWord` (file-relative ms) or
-    a callable ``(wav_path, duration_ms) -> [RawWord]`` that goes through
-    :func:`normalize_words` like a real backend would.
+    a callable ``(wav_path, duration_ms) -> [RawWord]``. Either goes through
+    :func:`normalize_words` like a real backend's output would.
     """
 
     name = "fake"
@@ -175,7 +179,10 @@ class FakeAsr:
         if self._fail is not None:
             raise AsrError(self._fail)
         if callable(self._script):
-            words = normalize_words(self._script(wav_path, duration_ms), duration_ms=duration_ms)
+            raw = list(self._script(wav_path, duration_ms))
         else:
-            words = list(self._script)
+            raw = [RawWord(x.text, x.start_ms / 1000, x.end_ms / 1000, x.prob) for x in self._script]
+        # Both paths go through normalize_words, so the fake keeps the same
+        # in-file, ordered contract a real adapter does.
+        words = normalize_words(raw, duration_ms=duration_ms)
         return AsrResult(words=tuple(words), backend=self.name, model=self.model, language=language)
