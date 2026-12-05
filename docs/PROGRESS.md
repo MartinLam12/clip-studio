@@ -826,3 +826,50 @@ Not changed:
 ### Uncertain
 - On real VODs the selection depends on W3-S2/S3 tuning, which W3-EVAL measures. The default `NoAsr` means real auto clips have no captions until W2-A2.
 - No UI for auto mode yet; that is W3-U1. The API accepts `mode: auto` with optional `overrides.weights`, `chat_lag_ms` and `threshold`.
+
+## 2026-12-05 W3-U1
+
+### What changed
+- **Home `/`**:
+  - "Generate" (auto) is now the default tab and is enabled. "Clip these timestamps" is the second tab. The tabs use proper tab roles, and arrow keys switch between them.
+  - Auto sends `{source_url, permission_confirmed, mode: "auto"}` plus `overrides.profile_id` if a layout is chosen.
+  - The URL, layout and permission fields are shared by both tabs. Only the timestamps box is manual-only.
+  - Recent generations show the mode ("Auto" or "Timestamps").
+  - The UI has no weight or threshold controls; the spec puts settings in `/settings`, which is later work.
+- **Gallery `/generations/[id]`**:
+  - The new `analyze` stage is labelled "Finding the best moments".
+  - Before any clip exists it says clips will appear as they finish.
+  - The `empty` outcome says no moment scored above the threshold and nothing was padded.
+  - Auto results carry a "Ranked best first." hint.
+- **e2e backend (`backend/tests/e2e_server.py`)**:
+  - VOD id 2946439768 now routes to a synthetic 180 s VOD (same as `test_auto_pipeline`: audio burst at 8–18 s, chat burst at 112 s). Yt-dlp and chat are faked and routed by video id. Every other id still gets the facecam fixture.
+  - The VOD is built in a scratch folder and renamed into place. Its folder name carries the settings.
+  - `fake_stages` takes an optional `yt=`.
+- **Tests**:
+  - New `web/e2e/auto-flow.spec.ts` = **T34**. It covers:
+    - client errors with nothing sent;
+    - switching tabs, which keeps the URL;
+    - exactly one POST, with mode auto and no intervals;
+    - Completed with 2 of 2 ready, cards `#1 · 0:00–0:20` then `#2 · 1:27.5–1:57.5`;
+    - both downloads return 200 `video/mp4` with `ftyp`, plus a browser download;
+    - no approve button, no `/clips/` visit, and the home row shows "Auto · 2/2 clips".
+  - T23 now clicks the timestamps tab first. Its "Nothing yet." check was dropped because T34 runs first on the shared server.
+
+### Checks
+- 700 backend tests pass. `npm run typecheck` is clean. All 18 Playwright tests pass.
+- Screenshots I looked at:
+  - `tmp/screens/w3u1-home-auto-{desktop,phone}.png`
+  - `tmp/screens/w3u1-gallery-progress-desktop.png`
+  - `tmp/screens/w3u1-gallery-done-{desktop,phone}.png`
+  - `tmp/screens/w3u1-home-recent-desktop.png`
+  - `tmp/screens/w2u1-home-errors-desktop.png` (the manual tab)
+- Both widths lay out cleanly. In the desktop home shot, the recent list had not loaded yet when it was taken; the phone shot shows it.
+
+### Review subagent
+- Fixed: the e2e auto VOD could be reused half-written after an interrupted build. It is now built in a scratch folder and renamed.
+- Fixed: the hint said "by audio and chat", which is wrong when chat is unavailable. It now reads "Ranked best first."
+- Fixed: T34 sorted the times before checking them. The rank order is now pinned.
+
+### Uncertain
+- Only the completed outcome is covered end to end in the browser. The empty, partial and failed messages are only checked in the backend (T32).
+- A leftover `tmp/e2e/fixtures/auto_vod/` from the first run of this task is unused and can be deleted.
