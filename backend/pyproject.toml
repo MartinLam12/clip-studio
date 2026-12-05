@@ -5,9 +5,11 @@ description = "Clip Studio backend"
 requires-python = "==3.13.*"
 dependencies = [
     "alembic>=1.20.1",
+    "fastapi>=0.165.1",
     "numpy>=2.5.5",
     "pydantic>=2.10,<3",
     "sqlmodel>=0.0.50",
+    "uvicorn>=0.55.0",
     "yt-dlp>=2026.11.23",
 ]
 
@@ -15,6 +17,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "hypothesis>=6",
+    "httpx>=0.29.0",
 ]
 
 [tool.uv]

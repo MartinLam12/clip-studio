@@ -15,7 +15,7 @@ from __future__ import annotations
 import secrets
 import time
 
-from sqlalchemy import Column, ForeignKeyConstraint, Index, Integer, UniqueConstraint
+from sqlalchemy import Column, ForeignKeyConstraint, Index, Integer, UniqueConstraint, false
 from sqlmodel import Field, SQLModel
 
 
@@ -51,6 +51,9 @@ class StreamerProfile(SQLModel, table=True):
     credit: str = ""
     campaign_notes: str = ""
     rights_confirmed_at: int | None = None
+    # False for a draft (proposed rectangles nobody has checked yet). Layout
+    # only uses a confirmed profile.
+    confirmed: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
 
 
 class Vod(SQLModel, table=True):
