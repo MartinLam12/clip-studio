@@ -10,6 +10,9 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W1-R2) "ClipSpec v1 > Assets" pins the font by ID + SHA-256 but no task says where the font comes from, and nothing may be downloaded. Built with `app/fonts.install_font` plus the macOS system Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) as the default in the gate script and tests. Proposal: name the v1 caption font in the spec (and how it is installed into `library/fonts/`).
 - (W1-J1) `clips.ready_render_id` and `renders.clip_id` reference each other. SQLite cannot add the second foreign key later with ALTER TABLE, so `ready_render_id` has no FK; code only sets it to a ready render of the same clip. Proposal: say so in the spec, or drop the column and derive it.
 - (W2-I1) T15 needs "chat marked unavailable", but the data model has nowhere to record it: `vods` has no metadata column, and an asset row needs a file. Built as `chat: {available, reason, ...}` inside the audio asset's `metadata_json`, read with `ingest_stage.chat_status()`. Proposal: add `vods.metadata_json` (or a `chat_state` column), or bless the audio-asset field.
+- (W2-M1) Nothing links a VOD or generation to a streamer profile: `vods.profile_id` exists, but no step sets it. Built as `overrides.profile_id` on POST /generations (rights must be confirmed on that profile, else 409). It is stored in `settings_json` and copied to `vods.profile_id` if that is empty. Proposal: name this field in the API table, or match the profile from the VOD's channel name at ingest.
+- (W2-M1) "Generation outcomes" says a generation is `completed` once every clip has a valid video. But the gallery stops polling at a final state, so a clip whose export is still running would never get its download link. Built so a generation stays `running` while any of its exports is pending or running. Proposal: add that to the outcomes text.
+- (W2-M1) The "Folder layout" shows `derived/{input_hash}/words.json`. A transcript with failed windows must not be reused, but it still needs a file, so the file is `derived/{input_hash}/words_{asset_id}.json`. Only a complete transcript (no failed windows) is reused. Proposal: allow the asset ID in the file name.
 - (W2-I1) The spec says "chat download" but names no source. yt-dlp 2026.11.23 has no Twitch chat support. Built with a pluggable `ChatSource`, and the default is Twitch's public web GraphQL endpoint (`VideoCommentsByOffsetOrCursor`, using yt-dlp's default public client ID; no account, no key). It is unofficial and may be blocked. Proposal: name the chat source in the spec.
 
 ## 2026-12-03 W1-X1
@@ -472,3 +475,73 @@ Streamer profile table, frames endpoint, layout fallback rule, and a draft Lacy 
 - The spec says the endpoint returns "JPEG frames". I return JSON with JPEG data URLs, so one call gives 3 frames plus the covered ranges.
 - A confirmed profile is used even though "sampled frames agree" can't be checked yet (no detector until T37). The reason text says "Frames were not checked."
 - Reading "matches the source geometry" as the aspect ratio is my interpretation.
+
+## 2026-12-04 W2-M1
+
+Manual-mode generations, from the API through to exported clips. Commit `b5d7ba4`.
+
+### What changed
+- **API** (`app/main.py`):
+  - `POST /generations` returns 202 with `{generation_id, vod_id, created}`.
+    - Needs the `Idempotency-Key` header. The same key with the same body returns the same generation (`created: false`); the same key with a different body gets 409.
+    - The body is strict: unknown fields, `"true"`, `0.5` and `"0"` are rejected.
+    - Up to 12 intervals. Each is 1–90 s, counted in 30 fps frames, with an optional `hook_text` of at most 40 characters (blank means no hook).
+    - Returns 422 for: `permission_confirmed: false`, an off-allowlist URL, `mode: auto` (Week 3), and `import_path` (not supported yet).
+    - Optional `overrides.profile_id`; its profile must have rights confirmed, or 409.
+    - A rejected request creates no rows and no jobs.
+  - `GET /generations` (paginated, newest first), `GET /generations/{id}` and `GET /generations/{id}/clips`.
+    - A generation reports its state, stage, counts (selected, ready, warning, failed) and errors.
+    - Clips come in request order, with status, preset, warnings, hook text, render link, export, and the error for a failed clip.
+  - `GET /renders/{id}/file` (served inline) and `GET /exports/{id}/file?file=clip.mp4|metadata.txt|manifest.json` (served as a download).
+    - HTTP Range works through Starlette's `FileResponse`: 206, 416 for a bad range.
+    - 409 when not ready, 410 when the file is missing or a different size. Paths come only from database rows.
+- **`app/generations.py`**: request validation, idempotent create, and the generation state.
+  - The state is derived from clip statuses: completed / partial / failed / cancelled, otherwise running or queued.
+  - Each stage stores the derived state when it changes a clip.
+- **Pipeline after ingest** (`app/pipeline.py`):
+  - When ingest commits the VOD as ready, it queues `transcribe` for every waiting generation in the same transaction.
+  - `transcribe` (one job per generation):
+    - Merges ±60 s windows around the intervals, clamped to the VOD.
+    - Hands them to a `Transcriber` interface and writes a `words` asset under `derived/{input_hash}/`. A complete transcript is reused.
+    - Then queues one `package` job per clip.
+    - **The default transcriber is `NoAsr`**, because W2-A2 is `[needs-human]`. It marks every window failed, so clips render without captions and carry the `asr_failed` warning.
+    - A transcriber that raises is treated the same way: a warning, not a failed generation.
+  - `package` (one job per clip):
+    - Reuses a fetched video asset that covers the interval. Otherwise it downloads a section through `YtDlpSections`: `--download-sections *A-B` in whole seconds, padded 5 s, from the best rendition up to 1080p, with a disk check first.
+    - Decides the layout with `decide_layout` and builds ClipSpec revision 1 (`app/packager.py`, pure and deterministic).
+    - The section is renamed into `media/{vod}/source/`. The section asset, the spec, the render job and the clip's warnings commit with the job's success.
+- **Clip status**: a clip with warnings becomes `needs_attention` instead of `ready`.
+- **Generation state**:
+  - It stays `running` while any of its exports is pending or running.
+  - A failed ingest fails all of its clips.
+- **Worker recovery** also removes unrecorded `source/ast_*` section files and `derived/*/words_ast_*.json` files.
+
+### Checks
+- **Tests**: 522 backend tests pass.
+  - `tests/integration/test_manual_pipeline.py` runs the API and the worker. yt-dlp, chat and ASR are faked; ffmpeg, the renderer and the export are real.
+    - **T20**: 5 intervals give 5 ready, exported clips. The same request sent again returns the same generation and creates no new jobs. Also checked: section reuse, the packaged spec, and Range requests on render and export files.
+    - **T22**: one render fails on purpose. The generation is `partial`; the other 4 are `needs_attention` (safe fit and no ASR) and exported.
+    - Also: a failed ingest fails all 5 clips, and a crashing ASR still leads to packaging.
+  - `tests/integration/test_api_generations.py`: validation, idempotency, the ready-VOD race, and the file status codes.
+  - `tests/unit/test_packager.py`: packager determinism and presets, window merging, section padding, the state table.
+- **verify-render** (the packaged layouts are a render change):
+  - Ran one generation per preset through the API and the worker on `facecam_layout.mp4`, using `tmp/w2m1/verify_pipeline.py`.
+  - All three are h264/aac, 1080x1920, 30 fps, 300 frames.
+  - Frames are in `tmp/frames/<preset>/w2m1_{1,5,9}s.png`, with `w2m1_sheet.png` contact sheets. I looked at all of them:
+    - **stacked**: the face (the smptebars box) is at the top and the gameplay below, with no gap at the 730 px seam. The hook reads `{coming}` with the braces shown as text. The captions sit at the seam, with the spoken word in yellow.
+    - **talking-head**: a full-frame cover crop. The hook is at y≈0.10 and the captions at y≈0.70.
+    - **safe fit**: a blurred fill above and below the strip, the hook above it and the captions below it. The fixture's burned-in clock reads 00:00:26 at clip 1 s and 00:00:34 at clip 9 s for the interval starting at 25 s, so section offsets map correctly. The facecam moves to the top left after 30 s, which is expected for that fixture.
+  - T18 (flash and beep within one frame) passes; the renderer is unchanged.
+- **Review subagent** found 4 defects, all fixed with tests:
+  - A request racing an ingest that had just finished left the generation stuck. Fixed by re-reading the VOD after the insert takes the write lock.
+  - The generation became `completed` before the last export existed.
+  - A failed ingest left the clips `queued`.
+  - A transcriber exception failed every clip.
+  - Also fixed: an identical replay is no longer re-validated, so it still returns the generation after the profile's rights are revoked.
+
+### Uncertain / not done
+- **The real section download is untested against Twitch.** W1-X1 used a URL plus `--download-sections`; this uses `--load-info-json` plus `--download-sections`, which yt-dlp should support. Check it at W2-G.
+- Two simultaneous requests with **different** keys for a new URL can create two VODs: there is no unique constraint on `vods.source_url`. Left as is; it is a single-user app.
+- Until W2-A2, every clip will be `needs_attention` with `asr_failed` (no captions). Until W2-P2 confirms the Lacy profile and the post sets `overrides.profile_id`, every clip is also safe fit.
+- The hook overlay's `end_ms` is the interval length in ms, not rounded to frames. It is valid, and the ASS compiler clamps it to the clip.
+- Not built here: cancel and retry endpoints and download-all (other tasks and weeks), and Host/Origin/CSRF checks (T45, Week 6).
