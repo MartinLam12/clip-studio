@@ -873,3 +873,19 @@ Not changed:
 ### Uncertain
 - Only the completed outcome is covered end to end in the browser. The empty, partial and failed messages are only checked in the backend (T32).
 - A leftover `tmp/e2e/fixtures/auto_vod/` from the first run of this task is unused and can be deleted.
+
+## 2026-12-05 W2-A2 (in progress; not ticked, waiting for you to watch the clip)
+
+Backend picked by you: whisper.cpp large-v3-turbo on Metal via pywhispercpp 1.5.1 (installs on Python 3.13.5; Metal is built into the wheel).
+
+### Timing check (step 5)
+`scripts/experiments/asr_timing_check.py` runs the app's `WhisperCppAsr` the way the app does it: `normalize_words`, then the window-tail rule for a window inside the VOD. It runs on `tmp/asr_bench/sample_a.wav` (120 s). Word starts are compared with `tmp/asr_bench/results/whisperx__large-v3-turbo.json` (forced alignment), using the same token matching as `asr_bench.py compare`. Signed = whisper.cpp minus WhisperX. Two runs gave identical numbers (greedy decoding).
+
+| Run | Words | Warm s (120 s audio) | Matched / WhisperX tokens | WER vs WhisperX | Word-start \|Δ\| median | \|Δ\| p90 | Signed median | ≤100 ms | ≤300 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DTW on | 165 | 6.9 | 155/164 | 8.5% | 100 ms | **326 ms** | +100 ms (late) | 50% | 87% |
+| DTW off | 160 | 6.0 | 156/164 | 4.9% | 304 ms | 1073 ms | −302 ms (early) | 21% | 49% |
+
+- DTW roughly triples timing agreement. Without it, the first word of a segment can start seconds early ("Heinz?" at 0.74 s instead of 8.36 s).
+- With DTW, starts lag WhisperX by a fairly steady ~100 ms. Subtracting a fixed offset would probably bring p90 under 300 ms. I did not tune that against the threshold; it is a possible follow-up if you want it.
+- WhisperX is itself an estimate, not ground truth.
