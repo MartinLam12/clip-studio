@@ -1,0 +1,1 @@
+{"version":3,"sources":["../../../src/server/app-render/response-status.ts"],"sourcesContent":["/**\n * Prerenders own this state. Dynamic renders use the live response through this\n * interface.\n */\nexport type ResponseStatus = {\n  statusCode: number | undefined\n}\n"],"names":[],"mappings":"AAAA;;;CAGC","ignoreList":[0]}

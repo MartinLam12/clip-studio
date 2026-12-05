@@ -1,0 +1,1 @@
+{"version":3,"sources":["../../../../src/server/route-definitions/app-go-route-route-definition.ts"],"sourcesContent":["import type { RouteKind } from '../route-kind'\nimport type { RouteDefinition } from './route-definition'\n\nexport interface AppGoRouteRouteDefinition\n  extends RouteDefinition<RouteKind.APP_ROUTE_GO> {}\n"],"names":[],"mappings":"AAGA,WACoD","ignoreList":[0]}

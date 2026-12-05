@@ -1,0 +1,460 @@
+import { RenderingMode } from '../rendering-mode';
+import type { RouteHas } from '../../lib/load-custom-routes';
+import type { Revalidate } from '../../server/lib/cache-control';
+import type { NextConfigComplete } from '../../server/config-shared';
+import { AdapterOutputType, type PHASE_TYPE } from '../../shared/lib/constants';
+import type { MiddlewareManifest } from '../webpack/plugins/middleware-plugin';
+import type { RoutesManifest, PrerenderManifest, FunctionsConfigManifest, DynamicPrerenderManifestRoute } from '..';
+import { Bundler } from '../../lib/bundler';
+import type { __ApiPreviewProps } from '../../server/api-utils';
+interface SharedRouteFields {
+    /**
+     * id is the unique identifier of the output
+     */
+    id: string;
+    /**
+     * filePath is the location on disk of the built entrypoint asset
+     */
+    filePath: string;
+    /**
+     * pathname is the URL pathname the asset should be served at
+     */
+    pathname: string;
+    /**
+     * sourcePage identifies the original app/page source, or a root proxy source.
+     */
+    sourcePage: string;
+    /**
+     * runtime is which runtime the entrypoint is built for
+     */
+    runtime: 'nodejs' | 'edge' | 'go';
+    /**
+     * assets are all necessary traced assets that could be
+     * loaded by the output to handle a request e.g. traced
+     * node_modules or necessary manifests for Next.js.
+     * The key is the relative path from the repo root
+     */
+    assets: Record<string, string>;
+    /**
+     * Hashes of the contents of each `assets` entry (not including the output path!)
+     */
+    assetsHashes: Record<string, string>;
+    /**
+     * wasmAssets are bundled wasm files. The key is the (opaque) name of asset
+     */
+    wasmAssets?: Record<string, string>;
+    /**
+     * edgeRuntime contains canonical entry metadata for invoking
+     * this output in an edge runtime.
+     */
+    edgeRuntime?: {
+        /**
+         * modulePath is the canonical module path that registers this
+         * output in the edge runtime.
+         */
+        modulePath: string;
+        /**
+         * entryKey is the canonical key used for the global edge entry registry.
+         */
+        entryKey: string;
+        /**
+         * handlerExport is the export name to invoke on the edge entry.
+         */
+        handlerExport: string;
+    };
+    /**
+     * config related to the route
+     */
+    config: {
+        /**
+         * maxDuration is a segment config to signal the max
+         * execution duration a route should be allowed before
+         * it's timed out
+         */
+        maxDuration?: number;
+        /**
+         * preferredRegion is a segment config to signal deployment
+         * region preferences to the provider being used
+         */
+        preferredRegion?: string | string[];
+        /**
+         * env is the environment variables to expose, this is only
+         * populated for edge runtime currently
+         */
+        env?: Record<string, string>;
+    };
+}
+/**
+ * Classification metadata for a prerendered response. App Router HTML and
+ * full-route RSC outputs have independent classifications. Pages Router data
+ * and static segment-prefetch outputs omit these fields.
+ */
+type PrerenderClassification = {
+    /**
+     * Which kind of canonical response this output represents.
+     *
+     * - `route`: a non-UI route, such as a Route Handler.
+     * - `page`: a page whose URL has no missing prerenderable params.
+     * - `shell`: the most specific reusable page shell for its URL class.
+     * - `fallback`: a reusable page response that can be specialized by
+     *   filling more prerenderable params.
+     */
+    routeType: 'route' | 'fallback' | 'shell' | 'page';
+    /**
+     * How complete the response is before any request-time work.
+     *
+     * - `empty`: no initial page response can be served.
+     * - `initial`: an initial response can be served, but it is not the
+     *   completed page UI.
+     * - `complete`: the response is complete. This can still describe a
+     *   zero-byte response body, such as a 204 Route Handler response.
+     */
+    response: 'empty' | 'initial' | 'complete';
+    /**
+     * The request-time compute mode for serving this output.
+     *
+     * - `blocking`: wait for a usable prerender before serving the response.
+     * - `dynamic`: request-time rendering produces the first response bytes.
+     * - `resuming`: initial content is served while postponed work resumes.
+     * - `static`: generated output needs no per-request server rendering.
+     *
+     * A blocking output requires generation or revalidation when no usable
+     * cached prerender exists. The result can still be partial. A dynamic
+     * render can reuse cached postponed state and stream without waiting for
+     * a separate prerender first.
+     */
+    compute: 'blocking' | 'dynamic' | 'resuming' | 'static';
+    /**
+     * The byte size of the prerendered HTML shell. Only the HTML output
+     * exposes this; sibling RSC/data/segment outputs omit it.
+     */
+    htmlSize?: number;
+} | {
+    routeType?: never;
+    response?: never;
+    compute?: never;
+    htmlSize?: never;
+};
+export type PrerenderBypassCondition = RouteHas | {
+    type: 'method';
+    value: string;
+};
+export interface AdapterOutput {
+    /**
+     * `PAGES` represents all the React pages that are under `pages/`.
+     */
+    PAGES: SharedRouteFields & {
+        type: AdapterOutputType.PAGES;
+    };
+    /**
+     * `PAGES_API` represents all the API routes under `pages/api/`.
+     */
+    PAGES_API: SharedRouteFields & {
+        type: AdapterOutputType.PAGES_API;
+    };
+    /**
+     * `APP_PAGE` represents all the React pages that are under `app/` with the
+     * filename of `page.{j,t}s{,x}`.
+     */
+    APP_PAGE: SharedRouteFields & {
+        type: AdapterOutputType.APP_PAGE;
+    };
+    /**
+     * `APP_ROUTE` represents all the API routes and metadata routes that are under `app/` with the
+     * filename of `route.{j,t}s{,x}` or experimental `route.go`.
+     */
+    APP_ROUTE: SharedRouteFields & {
+        type: AdapterOutputType.APP_ROUTE;
+    };
+    /**
+     * `PRERENDER` represents an ISR enabled route that might
+     * have a seeded cache entry or fallback generated during build
+     */
+    PRERENDER: {
+        id: string;
+        pathname: string;
+        type: AdapterOutputType.PRERENDER;
+        /**
+         * For prerenders the parent output is the originating
+         * page that the prerender is created from
+         */
+        parentOutputId: string;
+        /**
+         * groupId is the identifier for a group of prerenders that should be
+         * revalidated together
+         */
+        groupId: number;
+        /**
+         * route is the source route matcher this prerender belongs to, aligned
+         * with the route on the filesystem — it keeps dynamic segments (e.g.
+         * `/blog/[slug]` for the prerendered path `/blog/first`).
+         */
+        route: string;
+        pprChain?: {
+            headers: Record<string, string>;
+        };
+        /**
+         * parentFallbackMode signals whether additional routes can be generated
+         * e.g. fallback: false or 'blocking' in getStaticPaths in pages router
+         */
+        parentFallbackMode?: DynamicPrerenderManifestRoute['fallback'];
+        /**
+         * fallback is initial cache data generated during build for a prerender
+         */
+        fallback?: {
+            /**
+             * path to the fallback file can be HTML/JSON/RSC,
+             */
+            filePath: string | undefined;
+            /**
+             * initialStatus is the status code that should be applied
+             * when serving the fallback
+             */
+            initialStatus?: number;
+            /**
+             * initialHeaders are the headers that should be sent when
+             * serving the fallback
+             */
+            initialHeaders?: Record<string, string | string[]>;
+            /**
+             * initial expiration is how long until the fallback entry
+             * is considered expired and no longer valid to serve
+             */
+            initialExpiration?: number;
+            /**
+             * initial revalidate is how long until the fallback is
+             * considered stale and should be revalidated
+             */
+            initialRevalidate?: Revalidate;
+            /**
+             * postponedState is the PPR state when it postponed and is used for resuming
+             */
+            postponedState: string | undefined;
+        };
+        /**
+         * config related to the route
+         */
+        config: {
+            /**
+             * allowQuery is the allowed query values to be passed
+             * to an ISR function and what should be considered for the cacheKey
+             * e.g. for /blog/[slug], "slug" is the only allowQuery
+             */
+            allowQuery?: string[];
+            /**
+             * allowHeader is the allowed headers to be passed to an
+             * ISR function to prevent accidentally poisoning the cache
+             * from leaking additional information that can impact the render
+             */
+            allowHeader?: string[];
+            /**
+             * bypass for is a list of has conditions the cache
+             * should be bypassed and invoked directly e.g. action header
+             */
+            bypassFor?: PrerenderBypassCondition[];
+            /**
+             * renderingMode signals PPR or not for a prerender
+             */
+            renderingMode?: RenderingMode;
+            /**
+             * partialFallback signals this prerender serves a partial fallback shell
+             * and should be upgraded to a full route in the background.
+             */
+            partialFallback?: boolean;
+            /**
+             * bypassToken is the generated token that signals a prerender cache
+             * should be bypassed
+             */
+            bypassToken?: string;
+        };
+    } & PrerenderClassification;
+    /**
+     * `STATIC_FILE` represents a static file (ie /_next/static) or a purely
+     * static HTML asset e.g. an automatically statically optimized page
+     * that does not use ISR
+     */
+    STATIC_FILE: {
+        /**
+         * Unique identifier for this static file output
+         */
+        id: string;
+        /**
+         * Absolute filesystem path to the built file
+         */
+        filePath: string;
+        /**
+         * The routable URL pathname for this static file
+         */
+        pathname: string;
+        type: AdapterOutputType.STATIC_FILE;
+        /**
+         * If this static file is immutable (because its filename contains a content hash), then this
+         * field contains the untruncated content hash.
+         */
+        immutableHash: string | undefined;
+    };
+    /**
+     * `MIDDLEWARE` represents the middleware output if present
+     */
+    MIDDLEWARE: SharedRouteFields & {
+        type: AdapterOutputType.MIDDLEWARE;
+        /**
+         * config related to the route
+         */
+        config: SharedRouteFields['config'] & {
+            /**
+             * matchers are the configured matchers for middleware
+             */
+            matchers?: Array<{
+                source: string;
+                sourceRegex: string;
+                has: RouteHas[] | undefined;
+                missing: RouteHas[] | undefined;
+            }>;
+        };
+    };
+}
+export interface AdapterOutputs {
+    pages: Array<AdapterOutput['PAGES']>;
+    middleware?: AdapterOutput['MIDDLEWARE'];
+    appPages: Array<AdapterOutput['APP_PAGE']>;
+    pagesApi: Array<AdapterOutput['PAGES_API']>;
+    appRoutes: Array<AdapterOutput['APP_ROUTE']>;
+    prerenders: Array<AdapterOutput['PRERENDER']>;
+    staticFiles: Array<AdapterOutput['STATIC_FILE']>;
+}
+type Route = {
+    source?: string;
+    sourceRegex: string;
+    destination?: string;
+    headers?: Record<string, string>;
+    has?: RouteHas[];
+    missing?: RouteHas[];
+    status?: number;
+    priority?: boolean;
+};
+export interface NextAdapterCapabilities {
+    /**
+     * The deployment target honors the configured `htmlLimitedBots` pattern when
+     * serving prerendered pages. Matching user agents receive complete metadata
+     * in the initial HTML `<head>`.
+     */
+    supportsHtmlLimitedBotPrerenders?: boolean;
+    /**
+     * The deployment target supports HTTP method conditions in prerender cache
+     * bypass rules.
+     */
+    supportsPrerenderMethodBypass?: boolean;
+}
+export interface NextAdapter {
+    name: string;
+    /**
+     * Returns deployment capabilities before Next.js creates adapter outputs.
+     * Omitted capabilities preserve the existing output behavior.
+     */
+    getCapabilities?: (ctx: {
+        /**
+         * The resolved configuration, with modifyConfig applied.
+         */
+        config: NextConfigComplete;
+    }) => NextAdapterCapabilities;
+    /**
+     * modifyConfig is called for any CLI command that loads the next.config
+     * to only apply for specific commands the "phase" should be used
+     * @param config
+     * @param ctx
+     * @returns
+     */
+    modifyConfig?: (config: NextConfigComplete, ctx: {
+        phase: PHASE_TYPE;
+        /**
+         * nextVersion is the current version of Next.js being used
+         */
+        nextVersion: string;
+        /**
+         * projectDir is the absolute directory the Next.js application is in
+         */
+        projectDir: string;
+    }) => Promise<NextConfigComplete> | NextConfigComplete;
+    onBuildComplete?: (ctx: {
+        routing: {
+            beforeMiddleware: Array<Route>;
+            /**
+             * middlewareMatchers are the middleware matcher definitions emitted by
+             * Next.js for this build and can be used to decide whether middleware
+             * should be invoked for a given request.
+             */
+            middlewareMatchers: Array<Route>;
+            beforeFiles: Array<Route>;
+            afterFiles: Array<Route>;
+            dynamicRoutes: Array<Route>;
+            onMatch: Array<Route>;
+            fallback: Array<Route>;
+            /**
+             * shouldNormalizeNextData indicates whether Next.js data URLs
+             * (e.g., /_next/data/BUILD_ID/page.json) should be normalized
+             * during route resolution. This is true when middleware is present
+             * and there are pages router items to resolve.
+             */
+            shouldNormalizeNextData: boolean;
+            rsc: RoutesManifest['rsc'];
+        };
+        outputs: AdapterOutputs;
+        /**
+         * projectDir is the absolute directory the Next.js application is in
+         */
+        projectDir: string;
+        /**
+         * repoRoot is the absolute path of the detected root of the repo
+         */
+        repoRoot: string;
+        /**
+         * distDir is the absolute path to the dist directory
+         */
+        distDir: string;
+        /**
+         * config is the loaded next.config (has modifyConfig applied)
+         */
+        config: NextConfigComplete;
+        /**
+         * nextVersion is the current version of Next.js being used
+         */
+        nextVersion: string;
+        /**
+         * buildId is the current unique ID for the build, this can be
+         * influenced by NextConfig.generateBuildId
+         */
+        buildId: string;
+    }) => Promise<void> | void;
+}
+export declare function handleBuildComplete({ dir, config, appType, buildId, configOutDir, distDir, pageKeys, bundler, repoRoot, outputFileTracingRoot, adapterPath, appPageKeys, staticPages, nextVersion, hasStatic404, hasStatic500, previewProps, routesManifest, serverPropsPages, prerenderManifest, middlewareManifest, requiredServerFiles, hasInstrumentationHook, functionsConfigManifest, }: {
+    /** The folder containing the next.config.js file */
+    dir: string;
+    appType: 'app' | 'pages' | 'hybrid';
+    /** The .next folder */
+    distDir: string;
+    buildId: string;
+    configOutDir: string;
+    adapterPath: string;
+    /** The repository root. The base for relative output paths. */
+    repoRoot: string;
+    /** A normalized version of config.outputFileTracingRoot  */
+    outputFileTracingRoot: string;
+    nextVersion: string;
+    hasStatic404: boolean;
+    hasStatic500: boolean;
+    previewProps: __ApiPreviewProps;
+    bundler: Bundler;
+    staticPages: Set<string>;
+    config: NextConfigComplete;
+    pageKeys: readonly string[];
+    serverPropsPages: Set<string>;
+    requiredServerFiles: string[];
+    routesManifest: RoutesManifest;
+    hasInstrumentationHook: boolean;
+    prerenderManifest: PrerenderManifest;
+    middlewareManifest: MiddlewareManifest;
+    appPageKeys?: readonly string[] | undefined;
+    functionsConfigManifest: FunctionsConfigManifest;
+}): Promise<void>;
+export {};

@@ -1,0 +1,23 @@
+import { type RequestInsight, type RequestInsightFetch, type RequestInsightKind, type RequestInsightProxyStatus, type RequestInsightSource, type RequestInsightsSnapshot } from '../../../shared/lib/request-insights';
+import { isRequestInsightsEnabled, type SpanStoreRecord } from './span-store';
+export { isRequestInsightsEnabled };
+type RequestInsightsListener = (insight: RequestInsight) => void;
+type RequestInsightIdentity = Readonly<{
+    requestId?: string;
+    kind?: RequestInsightKind;
+    source?: RequestInsightSource;
+    proxyStatus?: RequestInsightProxyStatus;
+    htmlRequestId?: string;
+    route?: string;
+    url?: string;
+}>;
+export declare function registerRequestInsightsExporter(): void;
+export declare function recordRequestInsightSpan(span: SpanStoreRecord): void;
+export declare function shouldRecordRequestInsightSpan(span: SpanStoreRecord): boolean;
+export declare function recordRequestInsightFetch(identity: RequestInsightIdentity, fetch: RequestInsightFetch): void;
+export declare function recordRequestInsightSource(identity: RequestInsightIdentity, source: RequestInsightSource): void;
+export declare function completeRequestInsight(identity: RequestInsightIdentity): void;
+export declare function startRequestInsight(identity: RequestInsightIdentity): void;
+export declare function getRequestInsightsSnapshot(): RequestInsightsSnapshot;
+export declare function subscribeRequestInsights(listener: RequestInsightsListener): () => void;
+export declare function clearRequestInsightsForTest(): void;

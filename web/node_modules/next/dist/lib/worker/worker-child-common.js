@@ -1,0 +1,199 @@
+/**
+ * Shared protocol logic for both child_process and worker_threads child files.
+ *
+ * The only difference between the two child variants is how they send/receive
+ * messages and how they "exit" (remove the listener vs process.exit). This
+ * module captures all the shared logic: module loading, method execution,
+ * setup/teardown orchestration, and error serialization.
+ */ "use strict";
+Object.defineProperty(exports, "__esModule", {
+    value: true
+});
+Object.defineProperty(exports, "createMessageHandler", {
+    enumerable: true,
+    get: function() {
+        return createMessageHandler;
+    }
+});
+const _types = require("./types");
+function createMessageHandler(transport, onInitialize) {
+    /** The loaded worker module (set during INITIALIZE) */ let main = null;
+    function isPromise(value) {
+        return !!value && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function';
+    }
+    function reportSuccess(requestId, result) {
+        try {
+            transport.send([
+                _types.PARENT_MESSAGE_OK,
+                requestId,
+                result
+            ]);
+        } catch (err) {
+            // The result can't be serialized (e.g. a BigInt or circular data for a
+            // child process, a function for a worker thread). Fail only this call;
+            // the worker and its other calls are fine.
+            reportClientError(requestId, err);
+        }
+    }
+    /** Normalize an unknown thrown value into a structured error descriptor */ function normalizeError(error) {
+        var _err_constructor;
+        const err = error;
+        return {
+            name: ((_err_constructor = err.constructor) == null ? void 0 : _err_constructor.name) ?? 'Error',
+            message: err.message,
+            stack: err.stack
+        };
+    }
+    function reportClientError(requestId, error) {
+        if (error == null) {
+            error = new Error('"null" or "undefined" thrown');
+        }
+        const e = normalizeError(error);
+        try {
+            transport.send([
+                _types.PARENT_MESSAGE_CLIENT_ERROR,
+                requestId,
+                e.name,
+                e.message,
+                e.stack,
+                // Extra properties of the original error (e.g. `code`, `digest`), or
+                // a thrown non-object value (e.g. a string) itself.
+                typeof error === 'object' ? {
+                    ...error
+                } : error
+            ]);
+        } catch  {
+            // The error's extra properties can't be serialized (e.g. a function, or
+            // circular data). Send what can always be serialized, so the call still
+            // fails with its error instead of crashing the worker.
+            transport.send([
+                _types.PARENT_MESSAGE_CLIENT_ERROR,
+                requestId,
+                String(e.name),
+                String(e.message),
+                e.stack === undefined ? undefined : String(e.stack),
+                {}
+            ]);
+        }
+    }
+    function reportInitializeError(error) {
+        const e = normalizeError(error ?? new Error('"null" or "undefined" thrown'));
+        transport.send([
+            _types.PARENT_MESSAGE_SETUP_ERROR,
+            e.name,
+            e.message,
+            e.stack
+        ]);
+    }
+    function reportLoadError(error) {
+        const e = normalizeError(error ?? new Error('"null" or "undefined" thrown'));
+        transport.send([
+            _types.PARENT_MESSAGE_LOAD_ERROR,
+            e.name,
+            e.message,
+            e.stack
+        ]);
+    }
+    /**
+   * Call `fn` with `args` in `ctx`, routing the result (sync or async) to
+   * `onSuccess` or `onError`.
+   */ function execFunction(fn, ctx, args, onSuccess, onError) {
+        let result;
+        try {
+            result = fn.apply(ctx, args);
+        } catch (err) {
+            onError(err);
+            return;
+        }
+        if (isPromise(result)) {
+            result.then(onSuccess, onError);
+        } else {
+            onSuccess(result);
+        }
+    }
+    /**
+   * Load the worker module, run its setup() if present, and send READY.
+   * Called once during INITIALIZE.
+   */ function initialize(workerPath, setupArgs) {
+        try {
+            main = require(workerPath);
+        } catch (err) {
+            // Module not found, syntax error, etc. Report it as a load error (not a
+            // setup error): the module isn't available, so the parent must not
+            // dispatch CALLs to this worker.
+            reportLoadError(err);
+            return;
+        }
+        if (!main.setup) {
+            transport.send([
+                _types.PARENT_MESSAGE_READY
+            ]);
+            return;
+        }
+        if (typeof main.setup !== 'function') {
+            reportInitializeError(new TypeError(`Worker module exports a non-function "setup": ${typeof main.setup}`));
+            return;
+        }
+        execFunction(main.setup, main, setupArgs, ()=>transport.send([
+                _types.PARENT_MESSAGE_READY
+            ]), reportInitializeError);
+    }
+    function execMethod(requestId, method, args) {
+        // The parent stops dispatching after a load error, but never let a stray
+        // CALL crash the worker by dereferencing the missing module.
+        if (main == null) {
+            reportClientError(requestId, new Error('Worker module is not loaded'));
+            return;
+        }
+        let fn;
+        if (method === 'default') {
+            fn = main.__esModule ? main['default'] : main;
+            if (typeof fn !== 'function') {
+                reportClientError(requestId, new TypeError(`Worker default export is not a function: ${typeof fn}`));
+                return;
+            }
+        } else {
+            // Guard against prototype-chain traversal (e.g. "constructor", "__proto__",
+            // "toString"). Only own properties of the module are callable.
+            if (!Object.prototype.hasOwnProperty.call(main, method)) {
+                reportClientError(requestId, new TypeError(`Worker has no own export named "${method}"`));
+                return;
+            }
+            fn = main[method];
+            if (typeof fn !== 'function') {
+                reportClientError(requestId, new TypeError(`Worker export "${method}" is not a function: ${typeof fn}`));
+                return;
+            }
+        }
+        execFunction(fn, main, args, (result)=>reportSuccess(requestId, result), (error)=>reportClientError(requestId, error));
+    }
+    function end() {
+        if (typeof (main == null ? void 0 : main.teardown) !== 'function') {
+            transport.disconnect();
+            return;
+        }
+        execFunction(main.teardown, main, [], ()=>transport.disconnect(), (error)=>{
+            console.error('Worker teardown() threw:', error);
+            transport.disconnect();
+        });
+    }
+    // The message listener returned to the caller
+    return function messageListener(message) {
+        switch(message[0]){
+            case _types.CHILD_MESSAGE_INITIALIZE:
+                onInitialize == null ? void 0 : onInitialize(message);
+                initialize(message[1], message[2]);
+                break;
+            case _types.CHILD_MESSAGE_CALL:
+                execMethod(message[1], message[2], message[3]);
+                break;
+            case _types.CHILD_MESSAGE_END:
+                end();
+                break;
+            default:
+                throw new TypeError('Unexpected request from parent process: ' + message[0]);
+        }
+    };
+}
+
+//# sourceMappingURL=worker-child-common.js.map

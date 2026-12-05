@@ -1,0 +1,32 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", {
+    value: true
+});
+Object.defineProperty(exports, "formatDuration", {
+    enumerable: true,
+    get: function() {
+        return formatDuration;
+    }
+});
+const SUB_MILLISECOND_DISPLAY_THRESHOLD_MS = 0.1;
+const FRACTIONAL_MILLISECOND_THRESHOLD_MS = 2;
+function formatDuration(durationMs) {
+    if (durationMs === undefined) {
+        return '-';
+    }
+    if (durationMs === 0) {
+        return '0 ms';
+    }
+    if (durationMs > 0 && durationMs < SUB_MILLISECOND_DISPLAY_THRESHOLD_MS) {
+        return '<0.1 ms';
+    }
+    if (durationMs < FRACTIONAL_MILLISECOND_THRESHOLD_MS) {
+        return `${durationMs.toFixed(1)} ms`;
+    }
+    if (durationMs < 1000) {
+        return `${Math.round(durationMs)} ms`;
+    }
+    return `${(durationMs / 1000).toFixed(2)} s`;
+}
+
+//# sourceMappingURL=format-duration.js.map

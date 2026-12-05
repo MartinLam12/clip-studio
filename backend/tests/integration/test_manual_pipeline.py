@@ -5,17 +5,14 @@ docs/SPEC.md "Test plan":
        second request returns the same generation.
   T22  One of 5 renders fails -> the other 4 export and appear in the gallery.
 
-yt-dlp (metadata, audio, sections), chat and ASR are faked; ffmpeg, the
-renderer and the exporter are real. The "VOD" is the 60 s facecam fixture;
-a section download cuts it with ffmpeg so file pts start at the section start,
-as Twitch section files do (VOD time = offset_ms + file pts).
+yt-dlp (metadata, audio, sections), chat and ASR are faked (tests/fakes.py);
+ffmpeg, the renderer and the exporter are real. The "VOD" is the 60 s facecam
+fixture.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,22 +20,17 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app import db, proc
-from app.analysis.asr import AsrResult, AsrWord
-from app.caption_words import Transcript
-from app.export import ExportStage
 from app.ingest_stage import IngestStage
 from app.main import create_app
-from app.media import ChatUnavailable, probe
+from app.media import probe
 from app.models import Asset, ClipSpecRow, Job
-from app.pipeline import PackageStage, TranscribeStage, YtDlpSections
 from app.render_stage import RenderStage
 from app.worker import JobError, Worker
+from tests.fakes import URL, VOD_S, FakeTranscriber, FakeYtDlp, NoChat, extract_audio, fake_stages
 from tests.integration.conftest import HAVE_FFMPEG
 
 pytestmark = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg/ffprobe not installed")
 
-URL = "https://www.twitch.tv/videos/2947333708"
-VOD_S = 60
 FACE = {"x": 0.776, "y": 0.704, "w": 0.208, "h": 0.278}  # the fixture's facecam before 30 s
 GAME = {"x": 0.245, "y": 0.0, "w": 0.51, "h": 1.0}
 # Five 2-2.5 s clips before the fixture's layout change at 30 s.
@@ -56,80 +48,7 @@ def vod_media(fixtures, tmp_path_factory):
     fx_dir, fx = fixtures
     video = fx_dir / fx["facecam_layout"]["file"]
     d = tmp_path_factory.mktemp("vod_media")
-    audio = d / "audio_only.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(video), "-map", "0:a:0", "-c:a", "copy",
-                    str(audio)], check=True, timeout=60)
-    return {"video": video, "audio": audio}
-
-
-def twitch_info():
-    return {
-        "extractor_key": "TwitchVod", "id": "v2947333708", "title": "stream", "webpage_url": URL,
-        "original_url": URL, "live_status": "was_live", "duration": VOD_S,
-        "formats": [
-            {"format_id": "Audio_Only", "vcodec": "none", "acodec": "mp4a.40.2", "tbr": 160, "ext": "mp4"},
-            {"format_id": "360p30", "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 360, "fps": 30, "tbr": 700},
-            {"format_id": "1080p60", "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 1080, "fps": 60,
-             "tbr": 6000},
-        ],
-    }
-
-
-class FakeYtDlp:
-    """yt-dlp without the network: metadata, the audio download and section downloads."""
-
-    def __init__(self, media):
-        self.media = media
-        self.sections: list[tuple[str, str]] = []
-
-    def __call__(self, argv, *, timeout_s=None):
-        assert isinstance(argv, list) and all(isinstance(a, str) for a in argv)
-        if argv[1:3] != ["-m", "yt_dlp"]:
-            return proc.run(argv, timeout_s=timeout_s)
-        for flag in ("--ignore-config", "--no-cookies", "--no-cookies-from-browser"):
-            assert flag in argv
-        if "--dump-single-json" in argv:
-            return proc.Completed(0, json.dumps(twitch_info()), "")
-        assert "--load-info-json" in argv
-        fmt = argv[argv.index("-f") + 1]
-        out = Path(argv[argv.index("-o") + 1].replace("%(ext)s", "mp4"))
-        if "--download-sections" not in argv:
-            assert fmt == "Audio_Only"
-            shutil.copyfile(self.media["audio"], out)
-            return proc.Completed(0, f"{out}\n", "")
-        section = argv[argv.index("--download-sections") + 1]
-        self.sections.append((fmt, section))
-        a, b = (int(x) for x in section.lstrip("*").split("-"))
-        res = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", str(a), "-t", str(b - a),
-                              "-i", str(self.media["video"]), "-c:v", "libx264", "-preset", "ultrafast",
-                              "-c:a", "aac", str(out)], capture_output=True, text=True, timeout=120)
-        assert res.returncode == 0, res.stderr
-        return proc.Completed(0, f"{out}\n", "")
-
-
-class NoChat:
-    def fetch(self, video_id, *, cancel):
-        raise ChatUnavailable("chat replay is off")
-
-
-class FakeTranscriber:
-    """A word every 400 ms in each window, in VOD time."""
-
-    def __init__(self):
-        self.calls: list[list[tuple[int, int]]] = []
-
-    def identity(self):
-        return {"backend": "fake", "model": "every-400ms"}
-
-    def transcribe(self, ctx, audio_path, windows):
-        assert audio_path.is_file()
-        self.calls.append(list(windows))
-        results = []
-        for a, b in windows:
-            words = tuple(AsrWord(text=f"w{t // 100}", start_ms=t - a, end_ms=t - a + 300)
-                          for t in range(a - a % 400 + 400, b - 300, 400))
-            results.append((a, b, AsrResult(words=words, backend="fake", model="every-400ms")))
-        return Transcript.from_windows(results)
+    return {"video": video, "audio": extract_audio(video, d / "audio_only.mp4")}
 
 
 class FailingRender(RenderStage):
@@ -151,15 +70,7 @@ def run_worker(data: Path, stages: dict, max_jobs: int = 60) -> int:
     return n
 
 
-def stages_for(vod_media, *, transcriber=None, render=None):
-    yt = FakeYtDlp(vod_media)
-    return yt, {
-        "ingest": IngestStage(chat=NoChat(), run=yt, disk_reserve_bytes=0),
-        "transcribe": TranscribeStage(transcriber),
-        "package": PackageStage(fetcher=YtDlpSections(run=yt, disk_reserve_bytes=0)),
-        "render": render or RenderStage(),
-        "export": ExportStage(),
-    }
+stages_for = fake_stages
 
 
 def body(**over):

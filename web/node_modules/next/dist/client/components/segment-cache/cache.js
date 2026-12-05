@@ -1,0 +1,2589 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", {
+    value: true
+});
+0 && (module.exports = {
+    EntryStatus: null,
+    MetadataOnlyRequestTree: null,
+    attemptToFulfillDynamicSegmentFromBFCache: null,
+    attemptToUpgradeSegmentFromBFCache: null,
+    bufferAndWriteNavigationResponse: null,
+    bufferPrefetchResponseBody: null,
+    convertFlightRouterStateToRouteTree: null,
+    convertRootFlightRouterStateToRouteTree: null,
+    convertRouteTreeToFlightRouterState: null,
+    createDetachedSegmentCacheEntry: null,
+    createMetadataRouteTree: null,
+    createRootRouteTree: null,
+    deprecated_requestOptimisticRouteCacheEntry: null,
+    doesRouteStructureMatch: null,
+    fetchRouteOnCacheMiss: null,
+    fetchSegmentPrefetchesUsingRuntimeRequest: null,
+    fetchSegmentPrefetchesUsingStaticRequest: null,
+    fulfillRouteCacheEntry: null,
+    getCurrentRouteCacheVersion: null,
+    getCurrentSegmentCacheVersion: null,
+    getHeadRequestKey: null,
+    getStaleTimeMs: null,
+    getStaticRequestCompleteness: null,
+    invalidateEntirePrefetchCache: null,
+    invalidateRouteCacheEntries: null,
+    invalidateSegmentCacheEntries: null,
+    overwriteRevalidatingSegmentCacheEntry: null,
+    pingInvalidationListeners: null,
+    readOrCreateRevalidatingSegmentEntry: null,
+    readOrCreateRouteCacheEntry: null,
+    readOrCreateSegmentCacheEntry: null,
+    readRouteCacheEntry: null,
+    readSegmentCacheEntryForNavigation: null,
+    rebaseInactiveRouteTree: null,
+    resolveStaleAt: null,
+    segmentCacheMap: null,
+    upgradeToPendingSegment: null,
+    upsertSegmentEntry: null,
+    waitForSegmentCacheEntry: null,
+    writeRouteIntoCache: null
+});
+function _export(target, all) {
+    for(var name in all)Object.defineProperty(target, name, {
+        enumerable: true,
+        get: all[name]
+    });
+}
+_export(exports, {
+    EntryStatus: function() {
+        return _cachemap.EntryStatus;
+    },
+    MetadataOnlyRequestTree: function() {
+        return MetadataOnlyRequestTree;
+    },
+    attemptToFulfillDynamicSegmentFromBFCache: function() {
+        return attemptToFulfillDynamicSegmentFromBFCache;
+    },
+    attemptToUpgradeSegmentFromBFCache: function() {
+        return attemptToUpgradeSegmentFromBFCache;
+    },
+    bufferAndWriteNavigationResponse: function() {
+        return bufferAndWriteNavigationResponse;
+    },
+    bufferPrefetchResponseBody: function() {
+        return bufferPrefetchResponseBody;
+    },
+    convertFlightRouterStateToRouteTree: function() {
+        return convertFlightRouterStateToRouteTree;
+    },
+    convertRootFlightRouterStateToRouteTree: function() {
+        return convertRootFlightRouterStateToRouteTree;
+    },
+    convertRouteTreeToFlightRouterState: function() {
+        return convertRouteTreeToFlightRouterState;
+    },
+    createDetachedSegmentCacheEntry: function() {
+        return createDetachedSegmentCacheEntry;
+    },
+    createMetadataRouteTree: function() {
+        return createMetadataRouteTree;
+    },
+    createRootRouteTree: function() {
+        return createRootRouteTree;
+    },
+    deprecated_requestOptimisticRouteCacheEntry: function() {
+        return deprecated_requestOptimisticRouteCacheEntry;
+    },
+    doesRouteStructureMatch: function() {
+        return doesRouteStructureMatch;
+    },
+    fetchRouteOnCacheMiss: function() {
+        return fetchRouteOnCacheMiss;
+    },
+    fetchSegmentPrefetchesUsingRuntimeRequest: function() {
+        return fetchSegmentPrefetchesUsingRuntimeRequest;
+    },
+    fetchSegmentPrefetchesUsingStaticRequest: function() {
+        return fetchSegmentPrefetchesUsingStaticRequest;
+    },
+    fulfillRouteCacheEntry: function() {
+        return fulfillRouteCacheEntry;
+    },
+    getCurrentRouteCacheVersion: function() {
+        return getCurrentRouteCacheVersion;
+    },
+    getCurrentSegmentCacheVersion: function() {
+        return getCurrentSegmentCacheVersion;
+    },
+    getHeadRequestKey: function() {
+        return getHeadRequestKey;
+    },
+    getStaleTimeMs: function() {
+        return getStaleTimeMs;
+    },
+    getStaticRequestCompleteness: function() {
+        return getStaticRequestCompleteness;
+    },
+    invalidateEntirePrefetchCache: function() {
+        return invalidateEntirePrefetchCache;
+    },
+    invalidateRouteCacheEntries: function() {
+        return invalidateRouteCacheEntries;
+    },
+    invalidateSegmentCacheEntries: function() {
+        return invalidateSegmentCacheEntries;
+    },
+    overwriteRevalidatingSegmentCacheEntry: function() {
+        return overwriteRevalidatingSegmentCacheEntry;
+    },
+    pingInvalidationListeners: function() {
+        return pingInvalidationListeners;
+    },
+    readOrCreateRevalidatingSegmentEntry: function() {
+        return readOrCreateRevalidatingSegmentEntry;
+    },
+    readOrCreateRouteCacheEntry: function() {
+        return readOrCreateRouteCacheEntry;
+    },
+    readOrCreateSegmentCacheEntry: function() {
+        return readOrCreateSegmentCacheEntry;
+    },
+    readRouteCacheEntry: function() {
+        return readRouteCacheEntry;
+    },
+    readSegmentCacheEntryForNavigation: function() {
+        return readSegmentCacheEntryForNavigation;
+    },
+    rebaseInactiveRouteTree: function() {
+        return rebaseInactiveRouteTree;
+    },
+    resolveStaleAt: function() {
+        return resolveStaleAt;
+    },
+    segmentCacheMap: function() {
+        return segmentCacheMap;
+    },
+    upgradeToPendingSegment: function() {
+        return upgradeToPendingSegment;
+    },
+    upsertSegmentEntry: function() {
+        return upsertSegmentEntry;
+    },
+    waitForSegmentCacheEntry: function() {
+        return waitForSegmentCacheEntry;
+    },
+    writeRouteIntoCache: function() {
+        return writeRouteIntoCache;
+    }
+});
+const _approutertypes = require("../../../shared/lib/app-router-types");
+const _varyparamsdecoding = require("../../../shared/lib/segment-cache/vary-params-decoding");
+const _rsctransport = require("../../../shared/lib/rsc-transport");
+const _approuterheaders = require("../app-router-headers");
+const _fetchserverresponse = require("../router-reducer/fetch-server-response");
+const _fetch = require("./fetch");
+const _scheduler = require("./scheduler");
+const _varypath = require("./vary-path");
+const _createhreffromurl = require("../router-reducer/create-href-from-url");
+const _cachekey = require("./cache-key");
+const _routeparams = require("../../route-params");
+const _cachemap = require("./cache-map");
+const _segmentvalueencoding = require("../../../shared/lib/segment-cache/segment-value-encoding");
+const _flightdatahelpers = require("../../flight-data-helpers");
+const _navigatereducer = require("../router-reducer/reducers/navigate-reducer");
+const _links = require("../links");
+const _types = require("./types");
+const _promisewithresolvers = require("../../../shared/lib/promise-with-resolvers");
+const _bfcache = require("./bfcache");
+const _optimisticroutes = require("./optimistic-routes");
+const _decodeserverresponse = require("./decode-server-response");
+const _navigationbuildid = require("../../navigation-build-id");
+const _constants = require("../../../lib/constants");
+function getStaleTimeMs(staleTimeSeconds) {
+    return Math.max(staleTimeSeconds, 30) * 1000;
+}
+// How long a rejected cache entry blocks re-fetching before it may be
+// retried (its staleAt is set this far in the future).
+const REJECTION_BACKOFF_MS = 10 * 1000;
+/**
+ * The staleAt to reject entries with when a prefetch fails: if we're
+ * offline, expire immediately (-1) so the entry is re-fetched once the
+ * scheduler is re-pinged after connectivity is restored; otherwise apply a
+ * short backoff. (Unlike navigations and server actions, prefetches don't
+ * await `waitForConnection`.)
+ */ function getPrefetchErrorStaleAt(error) {
+    if (process.env.__NEXT_USE_OFFLINE) {
+        const { checkOfflineError } = require('../offline');
+        if (checkOfflineError(error)) {
+            return -1;
+        }
+    }
+    return Date.now() + REJECTION_BACKOFF_MS;
+}
+function createRootRouteTree(tree, head) {
+    return {
+        tree,
+        head
+    };
+}
+function doesRouteStructureMatch(currentTree, nextTree) {
+    // The request key includes the param names and types, but not the values.
+    if (currentTree.requestKey !== nextTree.requestKey) {
+        return false;
+    }
+    // The root request key is always empty (even for global Not Found), so we
+    // have to compare the root segment directly.
+    return nextTree.requestKey !== _segmentvalueencoding.ROOT_SEGMENT_REQUEST_KEY || currentTree.segment === nextTree.segment;
+}
+const isOutputExportMode = process.env.NODE_ENV === 'production' && process.env.__NEXT_CONFIG_OUTPUT === 'export';
+const MetadataOnlyRequestTree = [
+    '',
+    {},
+    null,
+    'metadata-only'
+];
+const routeCacheMap = (0, _cachemap.createCacheMap)();
+const segmentCacheMap = (0, _cachemap.createCacheMap)();
+// All invalidation listeners for the whole cache are tracked in single set.
+// Since we don't yet support tag or path-based invalidation, there's no point
+// tracking them any more granularly than this. Once we add granular
+// invalidation, that may change, though generally the model is to just notify
+// the listeners and allow the caller to poll the prefetch cache with a new
+// prefetch task if desired.
+let invalidationListeners = null;
+// Incrementing counters used to track cache invalidations. Route and segment
+// caches have separate versions so they can be invalidated independently.
+// Invalidation does not eagerly evict anything from the cache; entries are
+// lazily evicted when read.
+let currentRouteCacheVersion = 0;
+let currentSegmentCacheVersion = 0;
+function getCurrentRouteCacheVersion() {
+    return currentRouteCacheVersion;
+}
+function getCurrentSegmentCacheVersion() {
+    return currentSegmentCacheVersion;
+}
+function invalidateEntirePrefetchCache(nextUrl, root) {
+    currentRouteCacheVersion++;
+    currentSegmentCacheVersion++;
+    (0, _links.pingVisibleLinks)(nextUrl, root);
+    pingInvalidationListeners(nextUrl, root);
+}
+function invalidateRouteCacheEntries(nextUrl, root) {
+    currentRouteCacheVersion++;
+    (0, _links.pingVisibleLinks)(nextUrl, root);
+    pingInvalidationListeners(nextUrl, root);
+}
+function invalidateSegmentCacheEntries(nextUrl, root) {
+    currentSegmentCacheVersion++;
+    (0, _links.pingVisibleLinks)(nextUrl, root);
+    pingInvalidationListeners(nextUrl, root);
+}
+function attachInvalidationListener(task) {
+    // This function is called whenever a prefetch task reads a cache entry. If
+    // the task has an onInvalidate function associated with it — i.e. the one
+    // optionally passed to router.prefetch(onInvalidate) — then we attach that
+    // listener to the every cache entry that the task reads. Then, if an entry
+    // is invalidated, we call the function.
+    if (task.onInvalidate !== null) {
+        if (invalidationListeners === null) {
+            invalidationListeners = new Set([
+                task
+            ]);
+        } else {
+            invalidationListeners.add(task);
+        }
+    }
+}
+function notifyInvalidationListener(task) {
+    const onInvalidate = task.onInvalidate;
+    if (onInvalidate !== null) {
+        // Clear the callback from the task object to guarantee it's not called more
+        // than once.
+        task.onInvalidate = null;
+        // This is a user-space function, so we must wrap in try/catch.
+        try {
+            onInvalidate();
+        } catch (error) {
+            if (typeof reportError === 'function') {
+                reportError(error);
+            } else {
+                console.error(error);
+            }
+        }
+    }
+}
+function pingInvalidationListeners(nextUrl, root) {
+    // The rough equivalent of pingVisibleLinks, but for onInvalidate callbacks.
+    // This is called when the Next-Url or the base tree changes, since those
+    // may affect the result of a prefetch task. It's also called after a
+    // cache invalidation.
+    if (invalidationListeners !== null) {
+        const tasks = invalidationListeners;
+        invalidationListeners = null;
+        for (const task of tasks){
+            if ((0, _scheduler.isPrefetchTaskDirty)(task, nextUrl, root)) {
+                notifyInvalidationListener(task);
+            }
+        }
+    }
+}
+function readRouteCacheEntry(now, key) {
+    const varyPath = (0, _varypath.getRouteVaryPath)(key.pathname, key.search, key.nextUrl);
+    const isRevalidation = false;
+    const existingEntry = (0, _cachemap.getFromCacheMap)(now, getCurrentRouteCacheVersion(), routeCacheMap, varyPath, isRevalidation, false);
+    if (existingEntry !== null) {
+        return existingEntry;
+    }
+    // No cache hit. Attempt to construct from template using the new
+    // optimistic routing mechanism (pattern-based matching).
+    if (process.env.__NEXT_OPTIMISTIC_ROUTING) {
+        return (0, _optimisticroutes.matchKnownRoute)(now, key.pathname, key.search);
+    }
+    return null;
+}
+function readSegmentCacheEntryForNavigation(now, // The map the navigation is bound to: a locked navigation's driving-task
+// map, or the shared map otherwise.
+map, varyPath, restrictToShell = false) {
+    const isRevalidation = false;
+    let lookupVaryPath = varyPath;
+    if (process.env.__NEXT_EXPOSE_TESTING_API && restrictToShell) {
+        // Instant Navigation Testing API: we're navigating to a link that 1) has
+        // Partial Prefetching enabled, and 2) does not have a prefetch prop set.
+        // Only the shell may render, not anything that varies on concrete route
+        // params.
+        lookupVaryPath = (0, _varypath.getShellSegmentVaryPath)(varyPath);
+    }
+    // Prefer a Fulfilled entry (e.g. a cached shell) over a more-specific
+    // Pending/Rejected one so it renders immediately instead of blocking on an
+    // in-flight entry.
+    const fulfilled = (0, _cachemap.getFromCacheMap)(now, getCurrentSegmentCacheVersion(), map, lookupVaryPath, isRevalidation, true);
+    if (fulfilled !== null) {
+        return fulfilled;
+    }
+    return (0, _cachemap.getFromCacheMap)(now, getCurrentSegmentCacheVersion(), map, lookupVaryPath, isRevalidation, false);
+}
+function readRevalidatingSegmentCacheEntry(now, map, varyPath) {
+    const isRevalidation = true;
+    return (0, _cachemap.getFromCacheMap)(now, getCurrentSegmentCacheVersion(), map, varyPath, isRevalidation, false);
+}
+function waitForSegmentCacheEntry(pendingEntry) {
+    // Because the entry is pending, there's already a in-progress request.
+    // Attach a promise to the entry that will resolve when the server responds.
+    let promiseWithResolvers = pendingEntry.promise;
+    if (promiseWithResolvers === null) {
+        promiseWithResolvers = pendingEntry.promise = (0, _promisewithresolvers.createPromiseWithResolvers)();
+    } else {
+    // There's already a promise we can use
+    }
+    return promiseWithResolvers.promise;
+}
+function createDetachedRouteCacheEntry() {
+    return {
+        canonicalUrl: null,
+        status: _cachemap.EntryStatus.Empty,
+        blockedTasks: null,
+        root: null,
+        // This is initialized to true because we don't know yet whether the route
+        // could be intercepted. It's only set to false once we receive a response
+        // from the server.
+        couldBeIntercepted: true,
+        // Similarly, we don't yet know if the route supports PPR.
+        supportsPerSegmentPrefetching: false,
+        predictedFrom: null,
+        renderedSearch: null,
+        // Map-related fields
+        ref: null,
+        size: 0,
+        // Since this is an empty entry, there's no reason to ever evict it. It will
+        // be updated when the data is populated.
+        staleAt: Infinity,
+        version: getCurrentRouteCacheVersion()
+    };
+}
+function readOrCreateRouteCacheEntry(now, task, key) {
+    attachInvalidationListener(task);
+    const existingEntry = readRouteCacheEntry(now, key);
+    if (existingEntry !== null) {
+        return existingEntry;
+    }
+    // Create a pending entry and add it to the cache.
+    const pendingEntry = createDetachedRouteCacheEntry();
+    const varyPath = (0, _varypath.getRouteVaryPath)(key.pathname, key.search, key.nextUrl);
+    const isRevalidation = false;
+    (0, _cachemap.setInCacheMap)(routeCacheMap, varyPath, pendingEntry, isRevalidation);
+    return pendingEntry;
+}
+function deprecated_requestOptimisticRouteCacheEntry(now, requestedUrl, nextUrl) {
+    // This function is called during a navigation when there was no matching
+    // route tree in the prefetch cache. Before de-opting to a blocking,
+    // unprefetched navigation, we will first attempt to construct an "optimistic"
+    // route tree by checking the cache for similar routes.
+    //
+    // Check if there's a route with the same pathname, but with different
+    // search params. We can then base our optimistic route tree on this entry.
+    //
+    // Conceptually, we are simulating what would happen if we did perform a
+    // prefetch the requested URL, under the assumption that the server will
+    // not redirect or rewrite the request in a different manner than the
+    // base route tree. This assumption might not hold, in which case we'll have
+    // to recover when we perform the dynamic navigation request. However, this
+    // is what would happen if a route were dynamically rewritten/redirected
+    // in between the prefetch and the navigation. So the logic needs to exist
+    // to handle this case regardless.
+    // Look for a route with the same pathname, but with an empty search string.
+    // TODO: There's nothing inherently special about the empty search string;
+    // it's chosen somewhat arbitrarily, with the rationale that it's the most
+    // likely one to exist. But we should update this to match _any_ search
+    // string. The plan is to generalize this logic alongside other improvements
+    // related to "fallback" cache entries.
+    const requestedSearch = requestedUrl.search;
+    if (requestedSearch === '') {
+        // The caller would have already checked if a route with an empty search
+        // string is in the cache. So we can bail out here.
+        return null;
+    }
+    const urlWithoutSearchParams = new URL(requestedUrl);
+    urlWithoutSearchParams.search = '';
+    const routeWithNoSearchParams = readRouteCacheEntry(now, (0, _cachekey.createCacheKey)(urlWithoutSearchParams.href, nextUrl));
+    if (routeWithNoSearchParams === null || routeWithNoSearchParams.status !== _cachemap.EntryStatus.Fulfilled) {
+        // Bail out of constructing an optimistic route tree. This will result in
+        // a blocking, unprefetched navigation.
+        return null;
+    }
+    // Now we have a base route tree we can "patch" with our optimistic values.
+    // Optimistically assume that redirects for the requested pathname do
+    // not vary on the search string. Therefore, if the base route was
+    // redirected to a different search string, then the optimistic route
+    // should be redirected to the same search string. Otherwise, we use
+    // the requested search string.
+    const canonicalUrlForRouteWithNoSearchParams = new URL(routeWithNoSearchParams.canonicalUrl, requestedUrl.origin);
+    const optimisticCanonicalSearch = canonicalUrlForRouteWithNoSearchParams.search !== '' ? canonicalUrlForRouteWithNoSearchParams.search : requestedSearch;
+    // Similarly, optimistically assume that rewrites for the requested
+    // pathname do not vary on the search string. Therefore, if the base
+    // route was rewritten to a different search string, then the optimistic
+    // route should be rewritten to the same search string. Otherwise, we use
+    // the requested search string.
+    const optimisticRenderedSearch = routeWithNoSearchParams.renderedSearch !== '' ? routeWithNoSearchParams.renderedSearch : (0, _routeparams.normalizeRenderedSearch)(requestedSearch);
+    const optimisticUrl = new URL(routeWithNoSearchParams.canonicalUrl, location.origin);
+    optimisticUrl.search = optimisticCanonicalSearch;
+    const optimisticCanonicalUrl = (0, _createhreffromurl.createHrefFromUrl)(optimisticUrl);
+    const optimisticRouteTree = deprecated_createOptimisticRouteTree(routeWithNoSearchParams.root.tree, optimisticRenderedSearch);
+    const baseMetadataTree = routeWithNoSearchParams.root.head;
+    const optimisticMetadataTree = createMetadataRouteTree((0, _varypath.cloneVaryPathWithNewSearchParams)(baseMetadataTree.varyPath, optimisticRenderedSearch), baseMetadataTree.prefetchHints, null);
+    // Clone the base route tree, and override the relevant fields with our
+    // optimistic values.
+    const optimisticEntry = {
+        canonicalUrl: optimisticCanonicalUrl,
+        status: _cachemap.EntryStatus.Fulfilled,
+        // This isn't cloned because it's instance-specific
+        blockedTasks: null,
+        root: createRootRouteTree(optimisticRouteTree, optimisticMetadataTree),
+        couldBeIntercepted: routeWithNoSearchParams.couldBeIntercepted,
+        supportsPerSegmentPrefetching: routeWithNoSearchParams.supportsPerSegmentPrefetching,
+        predictedFrom: null,
+        // Override the rendered search with the optimistic value.
+        renderedSearch: optimisticRenderedSearch,
+        // Map-related fields
+        ref: null,
+        size: 0,
+        staleAt: routeWithNoSearchParams.staleAt,
+        version: routeWithNoSearchParams.version
+    };
+    // Do not insert this entry into the cache. It only exists so we can
+    // perform the current navigation. Just return it to the caller.
+    return optimisticEntry;
+}
+function deprecated_createOptimisticRouteTree(tree, newRenderedSearch) {
+    // Create a new route tree that identical to the original one except for
+    // the rendered search string, which is contained in the vary path.
+    let clonedSlots = null;
+    const originalSlots = tree.slots;
+    if (originalSlots !== null) {
+        clonedSlots = new Map();
+        for (const [parallelRouteKey, childTree] of originalSlots){
+            clonedSlots.set(parallelRouteKey, deprecated_createOptimisticRouteTree(childTree, newRenderedSearch));
+        }
+    }
+    // The shell vary path Fallbacks search params, so it's unaffected by the
+    // new rendered search and can be reused as-is.
+    return {
+        requestKey: tree.requestKey,
+        segment: tree.segment,
+        shellVaryPath: tree.shellVaryPath,
+        refreshState: tree.refreshState,
+        // Optimistic trees are structure-only. (The input tree comes from the
+        // route cache, which never carries render output.)
+        data: null,
+        varyPath: (0, _varypath.cloneVaryPathWithNewSearchParams)(tree.varyPath, newRenderedSearch),
+        slots: clonedSlots,
+        prefetchHints: tree.prefetchHints
+    };
+}
+function readOrCreateSegmentCacheEntry(now, // The map the calling task operates in (`PrefetchTask.segmentCacheMap`,
+// captured when the task was scheduled).
+map, // The vary path to read from (see getSegmentVaryPathForRequest). A shell
+// prefetch reads from the shell vary path, because that's where its request
+// writes. If it read from the concrete path, it might find a deeper entry
+// for this URL and check the wrong one. Everything else reads from the
+// concrete path, which still finds entries stored under a more generic key.
+varyPath, // The vary path to store a new entry under, which is the request's own.
+varyPathForRequest) {
+    const existingEntry = (0, _cachemap.getFromCacheMap)(now, getCurrentSegmentCacheVersion(), map, varyPath, false, false);
+    if (existingEntry !== null) {
+        return existingEntry;
+    }
+    return insertEmptySegmentCacheEntry(now, map, varyPathForRequest);
+}
+/**
+ * Creates an empty segment cache entry and inserts it into the cache, keyed
+ * at the vary path the request's pending entry is stored under. The stale time
+ * is set to a default value; the actual stale time will be set when the entry
+ * is fulfilled with data from the server response.
+ */ function insertEmptySegmentCacheEntry(now, map, varyPathForRequest) {
+    const emptyEntry = createDetachedSegmentCacheEntry(now);
+    const isRevalidation = false;
+    (0, _cachemap.setInCacheMap)(map, varyPathForRequest, emptyEntry, isRevalidation);
+    return emptyEntry;
+}
+function readOrCreateRevalidatingSegmentEntry(now, // The map the calling task operates in (`PrefetchTask.segmentCacheMap`).
+map, // The vary path to read from; see readOrCreateSegmentCacheEntry.
+varyPath, // Where to store the revalidation: the request's own vary path.
+varyPathForRequest) {
+    // This function is called when we've already confirmed that a particular
+    // segment is cached, but we want to perform another request anyway in case it
+    // returns more complete and/or fresher data than we already have. The logic
+    // for deciding whether to replace the existing entry is handled elsewhere;
+    // this function just handles retrieving a cache entry that we can use to
+    // track the revalidation.
+    //
+    // The reason revalidations are stored in the cache is because we need to be
+    // able to dedupe multiple revalidation requests. The reason they have to be
+    // handled specially is because we shouldn't overwrite a "normal" entry if
+    // one exists at the same keypath. So, for each internal cache location, there
+    // is a special "revalidation" slot that is used solely for this purpose.
+    //
+    // You can think of it as if all the revalidation entries were stored in a
+    // separate cache map from the canonical entries, and then transfered to the
+    // canonical cache map once the request is complete — this isn't how it's
+    // actually implemented, since it's more efficient to store them in the same
+    // data structure as the normal entries, but that's how it's modeled
+    // conceptually.
+    // TODO: Once we implement Fallback behavior for params, where an entry is
+    // re-keyed based on response information, we'll need to account for the
+    // possibility that the keypath of the previous entry is more generic than
+    // the keypath of the revalidating entry. In other words, the server could
+    // return a less generic entry upon revalidation. For now, though, this isn't
+    // a concern because the keypath is based solely on the request, not on data
+    // contained in the response.
+    const existingEntry = readRevalidatingSegmentCacheEntry(now, map, varyPath);
+    if (existingEntry !== null) {
+        return existingEntry;
+    }
+    // Create a pending entry and add it to the cache. The stale time is set to a
+    // default value; the actual stale time will be set when the entry is
+    // fulfilled with data from the server response.
+    const pendingEntry = createDetachedSegmentCacheEntry(now);
+    const isRevalidation = true;
+    (0, _cachemap.setInCacheMap)(map, varyPathForRequest, pendingEntry, isRevalidation);
+    return pendingEntry;
+}
+function overwriteRevalidatingSegmentCacheEntry(now, // The map the calling task operates in (`PrefetchTask.segmentCacheMap`).
+map, // Where to store the revalidation: the request's own vary path.
+varyPathForRequest) {
+    // This function is called when we've already decided to replace an existing
+    // revalidation entry. Create a new entry and write it into the cache,
+    // overwriting the previous value. The stale time is set to a default value;
+    // the actual stale time will be set when the entry is fulfilled with data
+    // from the server response.
+    const pendingEntry = createDetachedSegmentCacheEntry(now);
+    const isRevalidation = true;
+    (0, _cachemap.setInCacheMap)(map, varyPathForRequest, pendingEntry, isRevalidation);
+    return pendingEntry;
+}
+/**
+ * Whether to keep an existing cache entry instead of replacing it with a new
+ * one at the same keypath. (Shadow eviction uses `doesEntryCoverEntry`
+ * instead.) This has to be strict and deterministic. Otherwise a
+ * revalidation can read back the entry it meant to replace, and loop.
+ *
+ * We only keep the existing entry if it's strictly better. The more complete
+ * entry wins, whatever its stage. If they're equally complete, the deeper
+ * stage wins. If they're tied, the new entry replaces the old one. An Empty
+ * entry never wins, because it has no data.
+ */ function isExistingSegmentEntryPreferred(existingEntry, candidateEntry) {
+    if (existingEntry.status === _cachemap.EntryStatus.Empty) {
+        return false;
+    }
+    // TODO: A Pending entry has no data yet, so we compare what we expect its
+    // request to return. Should it ever win over fulfilled data that arrives in
+    // the meantime?
+    if (existingEntry.completeness !== candidateEntry.completeness) {
+        return existingEntry.completeness > candidateEntry.completeness;
+    }
+    return existingEntry.stage > candidateEntry.stage;
+}
+/**
+ * Whether `entry` has everything `other` has: at least the same stage, and at
+ * least the same completeness. Shadow eviction uses this to tell whether a
+ * more specific entry is still useful, since it might have param-specific
+ * content that a more generic one doesn't. An Empty entry has no data, so it
+ * covers nothing, and anything covers it.
+ */ function doesEntryCoverEntry(entry, other) {
+    if (other.status === _cachemap.EntryStatus.Empty) {
+        return true;
+    }
+    if (entry.status === _cachemap.EntryStatus.Empty) {
+        return false;
+    }
+    return entry.stage >= other.stage && entry.completeness >= other.completeness;
+}
+function upsertSegmentEntry(now, // The map the whole upsert (existing-entry read, insert, shadow eviction)
+// operates in. Prefetch response-write paths pass the spawning task's map
+// (`PrefetchTask.segmentCacheMap`), so a response that lands after a
+// testing-lock scope boundary still writes into the map its entries
+// live in.
+map, varyPath, candidateEntry, // The fully concrete vary path a read for this segment position resolves
+// against (all concrete param values, i.e. `tree.varyPath`) — the most
+// specific path a read would use. Note this is the opposite of the
+// generalized keying path that `getSegmentVaryPathForRequest` computes.
+// Used to detect and evict stale entries at more specific keypaths that
+// would otherwise shadow the candidate. Pass null when there's no request
+// context; the shadow check is skipped.
+lookupVaryPath) {
+    // We have a new entry that has not yet been inserted into the cache. Before
+    // we do so, we need to confirm whether it takes precedence over the existing
+    // entry (if one exists).
+    // TODO: We should not upsert an entry if its key was invalidated in the time
+    // since the request was made. We can do that by passing the "owner" entry to
+    // this function and confirming it's the same as `existingEntry`.
+    if ((0, _cachemap.isValueExpired)(now, getCurrentSegmentCacheVersion(), candidateEntry)) {
+        // The entry is expired. We cannot upsert it.
+        return null;
+    }
+    const existingEntry = (0, _cachemap.getFromCacheMap)(now, getCurrentSegmentCacheVersion(), map, varyPath, false, false);
+    if (existingEntry !== null) {
+        // Don't replace a more specific segment with a less-specific one. A case where this
+        // might happen is if the existing segment was fetched via
+        // `<Link prefetch={true}>`.
+        if (isExistingSegmentEntryPreferred(existingEntry, candidateEntry)) {
+            // The candidate does not supersede the existing entry. Leave the
+            // existing entry in place and discard the candidate by not inserting it.
+            //
+            // We must not mutate the candidate here (e.g. downgrade it to Rejected or
+            // null out its `rsc`). The caller does not transfer exclusive ownership
+            // of it: it may already have been fulfilled, resolving its promise to a
+            // waiter that holds the entry and reads `rsc` off it later. A navigation
+            // seed is such a waiter, via `waitForSegmentCacheEntry`. Nulling `rsc`
+            // after the fact resolves that read to `null`, so the waiter loses the
+            // data it was about to render. Declining to insert it is enough: the
+            // existing entry stays canonical, and the candidate keeps its valid (if
+            // less complete) data for any waiter that already took it.
+            return null;
+        }
+        // Ping any tasks blocked on the existing entry before replacing it so they
+        // re-run and pick up the new entry. Without this, tasks waiting on the
+        // existing Empty/Pending entry would be stranded — the new fulfilled
+        // candidate has no blockedTasks of its own.
+        if (existingEntry.status === _cachemap.EntryStatus.Empty || existingEntry.status === _cachemap.EntryStatus.Pending) {
+            pingBlockedTasks(existingEntry);
+        }
+    // Replace the existing entry by writing the candidate over its keypath
+    // below (the same mechanism `overwriteRevalidatingSegmentCacheEntry`
+    // uses). We intentionally do NOT call `deleteFromCacheMap` first: deleting
+    // vacates the canonical slot, and `deleteMapEntry` promotes a pending
+    // Revalidation-slot entry into the vacated slot — which the immediate
+    // insert below would then silently overwrite. The in-flight revalidation
+    // would vanish from the map, so the next scheduler pass would find an
+    // empty revalidation slot and spawn a duplicate request instead of
+    // deduping against it. Replacing in place never vacates the slot, so
+    // promotion never runs and the pending revalidating entry stays in its
+    // Revalidation slot where `readOrCreateRevalidatingSegmentEntry`'s dedupe
+    // finds it.
+    //
+    // The displaced entry's map/LRU accounting is handled by the replacement
+    // itself: `setMapEntryValue` drops the displaced value's `ref` and
+    // `updateLruSize` swaps its size for the candidate's, which is exactly
+    // what delete-then-insert did.
+    }
+    const isRevalidation = false;
+    (0, _cachemap.setInCacheMap)(map, varyPath, candidateEntry, isRevalidation);
+    if (lookupVaryPath !== null) {
+        evictShadowingSegmentEntries(now, map, lookupVaryPath, candidateEntry);
+    }
+    return candidateEntry;
+}
+/**
+ * Evicts stale entries at more specific keypaths that shadow a just-inserted
+ * candidate entry.
+ *
+ * A response can be written to the cache at a MORE GENERIC vary path than the
+ * path the request was issued against — for example, the server may report
+ * that a segment doesn't vary on a param, so the entry is re-keyed with that
+ * param as Fallback. Meanwhile, an older, less useful entry can exist at a
+ * more specific path within the same fallback chain — for example, a partial
+ * shell entry keyed with root params concrete (see
+ * `getShellSegmentVaryPath`). Because segment lookup is
+ * most-specific-match-wins, every subsequent read at the concrete request
+ * path keeps returning the stale specific entry, and the more complete
+ * generic entry is unreachable from that URL. That both wastes the completed
+ * request and can loop: a prefetch task that revalidated the segment reads
+ * back the same stale entry, decides it needs to revalidate again, and
+ * repeats forever.
+ *
+ * The upsert is the one moment we know the ordering between the two entries:
+ * the candidate was produced by a request for this segment position, and
+ * `lookupVaryPath` is the fully concrete path a read for that position
+ * resolves against, so any entry that a read at that path would return in the
+ * candidate's stead is directly comparable to it. Precedence only applies to
+ * entries at the same key. A more specific entry at a different key is only
+ * useless if the candidate has everything it has (see `doesEntryCoverEntry`).
+ * Otherwise it might have deeper, param-specific content. If the entry is
+ * settled and the candidate covers it, we never want to match it again, so we
+ * delete it. That makes the candidate reachable.
+ *
+ * Pending entries are never evicted here: they're owned by an in-flight
+ * request that will settle them. Empty entries ARE evictable — they're
+ * unclaimed placeholders with nothing in them, so they must not shadow real
+ * data; their blocked tasks are pinged so they re-run against the candidate.
+ */ function evictShadowingSegmentEntries(now, map, lookupVaryPath, candidateEntry) {
+    // There can in principle be multiple shadowing entries at successively less
+    // specific keypaths, so loop until the read returns the candidate (or an
+    // entry we don't supersede). Each iteration re-reads and re-checks from
+    // scratch (in part because `deleteFromCacheMap` can promote a settled
+    // Revalidation-slot value into the just-vacated slot, surfacing a new entry
+    // at the same keypath). Each iteration deletes an entry from the map, so
+    // the loop terminates naturally; the bound is defensive, and 32 is far
+    // beyond any real fallback chain, which is bounded by the vary
+    // path's length.
+    for(let i = 0; i < 32; i++){
+        const shadowEntry = (0, _cachemap.getFromCacheMap)(now, getCurrentSegmentCacheVersion(), map, lookupVaryPath, false, false);
+        if (shadowEntry === null || shadowEntry === candidateEntry) {
+            // The candidate is reachable from the lookup path (or the read missed
+            // entirely, e.g. because the candidate expired). Done.
+            return;
+        }
+        if (shadowEntry.status === _cachemap.EntryStatus.Pending) {
+            // Don't evict a Pending entry. An in-flight request owns it, and it
+            // will settle on its own. (An Empty entry is different. It has nothing
+            // in it, so the candidate always covers it, and we evict it below. That
+            // wakes any tasks blocked on it, so they run again and find the
+            // candidate.)
+            return;
+        }
+        if (!doesEntryCoverEntry(candidateEntry, shadowEntry)) {
+            // The shadowing entry has something the candidate doesn't, like a
+            // deeper stage with param-specific content. Leave it, so reads at this
+            // path keep finding it.
+            return;
+        }
+        // The candidate covers the shadowing entry. Evict it. Settled entries
+        // shouldn't have blocked tasks (Fulfilled always has `blockedTasks:
+        // null`, and Rejected entries were pinged at rejection), but an Empty
+        // entry may have them — ping before deleting, matching the upsert-evict
+        // pattern above.
+        pingBlockedTasks(shadowEntry);
+        (0, _cachemap.deleteFromCacheMap)(shadowEntry);
+    }
+}
+function createDetachedSegmentCacheEntry(now) {
+    // Default stale time for pending segment cache entries. The actual stale time
+    // is set when the entry is fulfilled with data from the server response.
+    const staleAt = now + 30 * 1000;
+    const emptyEntry = {
+        status: _cachemap.EntryStatus.Empty,
+        blockedTasks: null,
+        // Placeholders. They're replaced when a fetch is actually initiated.
+        stage: _types.AppStage.Shell,
+        completeness: _types.Completeness.NeedsRuntime,
+        rsc: null,
+        isUpgradeableISRFallback: false,
+        promise: null,
+        // Map-related fields
+        ref: null,
+        size: 0,
+        staleAt,
+        version: 0
+    };
+    return emptyEntry;
+}
+function upgradeToPendingSegment(emptyEntry, // What we expect the request to return.
+stage, completeness) {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const pendingEntry = emptyEntry;
+    pendingEntry.status = _cachemap.EntryStatus.Pending;
+    pendingEntry.stage = stage;
+    pendingEntry.completeness = completeness;
+    if (process.env.NODE_ENV !== 'production' && completeness === _types.Completeness.FullyComplete && stage !== _types.AppStage.Navigation) {
+        // Fully complete means nothing was left out, so it implies the
+        // navigation stage.
+        console.error('Internal Next.js error: a segment cache entry is fully complete, but ' + 'not at the navigation stage.');
+    }
+    // Set the version here, since this is right before the request is initiated.
+    // The next time the segment cache version is incremented, the entry will
+    // effectively be evicted. This happens before initiating the request, rather
+    // than when receiving the response, because it's guaranteed to happen
+    // before the data is read on the server.
+    pendingEntry.version = getCurrentSegmentCacheVersion();
+    return pendingEntry;
+}
+function attemptToFulfillDynamicSegmentFromBFCache(now, segment, tree) {
+    // Attempts to fulfill an empty segment cache entry using data from the
+    // bfcache. This is only valid during a legacy full prefetch (i.e. one that
+    // includes dynamic data), because the bfcache stores data from navigations
+    // which always include dynamic data.
+    // We always use the canonical vary path when checking the bfcache. This is
+    // the same operation we'd use to access the cache during a
+    // regular navigation.
+    const varyPath = tree.varyPath;
+    // Read from the BFCache without expiring it (pass -1). We check freshness
+    // ourselves using navigatedAt, because the BFCache's staleAt may have been
+    // overridden by a per-page unstable_dynamicStaleTime and can't be used to
+    // derive the original request time.
+    const bfcacheEntry = (0, _bfcache.readFromBFCache)(varyPath);
+    if (bfcacheEntry !== null) {
+        // The stale time for dynamic prefetches (default: 5 mins) is different
+        // from the stale time for regular navigations (default: 0 secs). Use
+        // navigatedAt to compute the correct expiry for prefetch purposes.
+        const dynamicPrefetchStaleAt = bfcacheEntry.navigatedAt + _navigatereducer.STATIC_STALETIME_MS;
+        if (now > dynamicPrefetchStaleAt) {
+            return null;
+        }
+        const pendingSegment = upgradeToPendingSegment(segment, _types.AppStage.Navigation, _types.Completeness.FullyComplete);
+        return fulfillSegmentCacheEntry(pendingSegment, bfcacheEntry.rsc, dynamicPrefetchStaleAt, bfcacheEntry.varyParams, // bfcache data is concrete, never an ISR fallback.
+        false, _types.AppStage.Navigation, _types.Completeness.FullyComplete);
+    }
+    return null;
+}
+function attemptToUpgradeSegmentFromBFCache(now, // The map the calling task operates in (`PrefetchTask.segmentCacheMap`).
+map, tree) {
+    const varyPath = tree.varyPath;
+    const bfcacheEntry = (0, _bfcache.readFromBFCache)(varyPath);
+    if (bfcacheEntry !== null) {
+        const dynamicPrefetchStaleAt = bfcacheEntry.navigatedAt + _navigatereducer.STATIC_STALETIME_MS;
+        if (now > dynamicPrefetchStaleAt) {
+            return null;
+        }
+        const pendingSegment = upgradeToPendingSegment(createDetachedSegmentCacheEntry(now), _types.AppStage.Navigation, _types.Completeness.FullyComplete);
+        const newEntry = fulfillSegmentCacheEntry(pendingSegment, bfcacheEntry.rsc, dynamicPrefetchStaleAt, bfcacheEntry.varyParams, // bfcache data is concrete, never an ISR fallback.
+        false, _types.AppStage.Navigation, _types.Completeness.FullyComplete);
+        const segmentVaryPath = (0, _varypath.getSegmentVaryPathForRequest)(_types.AppStage.Navigation, tree);
+        const upserted = upsertSegmentEntry(now, map, segmentVaryPath, newEntry, // The concrete lookup path this BFCache upgrade applies to. (In
+        // practice a legacy dynamic path is already fully concrete, so nothing
+        // can shadow the new entry and the shadow check is a no-op.)
+        tree.varyPath);
+        if (upserted !== null && upserted.status === _cachemap.EntryStatus.Fulfilled) {
+            return upserted;
+        }
+    }
+    return null;
+}
+function pingBlockedTasks(entry) {
+    const blockedTasks = entry.blockedTasks;
+    if (blockedTasks !== null) {
+        for (const task of blockedTasks){
+            (0, _scheduler.pingPrefetchTask)(task);
+        }
+        entry.blockedTasks = null;
+    }
+}
+function getHeadRequestKey(pageRequestKey) {
+    return pageRequestKey + _segmentvalueencoding.HEAD_REQUEST_KEY;
+}
+function createMetadataRouteTree(metadataVaryPath, // The route root's prefetch hints. The head has no node of its own on the
+// wire, so the route-level hint that applies to it is copied from the root.
+rootPrefetchHints, // The head's payload, with the same lifetimes as a segment node's `data`
+// (see RouteTree): null in the route cache, the response's decoded
+// head on a navigation seed, a CacheNode on the router state.
+data) {
+    // The head is a one-node tree beside the route tree (see RootRouteTree). It
+    // has no position in the route tree, but it's fetched, cached, compared, and
+    // rendered like a segment, so it is a RouteTree node like any other.
+    const metadata = {
+        // The first entry of the head's vary path (see getHeadRequestKey). The
+        // server knows nothing of this key; it is always asked for
+        // HEAD_REQUEST_KEY, which is why the segment stays the bare marker.
+        requestKey: metadataVaryPath.value,
+        segment: _segmentvalueencoding.HEAD_REQUEST_KEY,
+        shellVaryPath: (0, _varypath.getShellSegmentVaryPath)(metadataVaryPath),
+        refreshState: null,
+        data,
+        varyPath: metadataVaryPath,
+        slots: null,
+        // Only the static-attempt bits apply to the head: it's a route-level
+        // fact ("static per-segment responses may exist for this route"), and
+        // it's what lets a shell-stage cached head attempt a static head fetch
+        // before deopting to a runtime request (see the shell-stage eligibility
+        // check in pingSegmentBundle). The other bits describe tree structure
+        // the head doesn't participate in.
+        prefetchHints: rootPrefetchHints & _approutertypes.StaticAttemptHints
+    };
+    return metadata;
+}
+/**
+ * Returns an equivalent tree with `data: null` at every node, cloning only
+ * the subtrees that carry data. Called when a tree is stored in the route
+ * cache: route cache entries live indefinitely, so retaining render output
+ * there would pin RSC payloads in memory outside the segment cache's eviction
+ * control. See the lifecycle note on RouteTree.
+ */ function stripDataFromRouteTree(tree) {
+    let clonedSlots = null;
+    const slots = tree.slots;
+    if (slots !== null) {
+        for (const [parallelRouteKey, childTree] of slots){
+            const strippedChild = stripDataFromRouteTree(childTree);
+            if (strippedChild !== childTree && clonedSlots === null) {
+                // Sound cast: any copied value that isn't overwritten below is one
+                // where stripDataFromRouteTree returned the child unchanged, which
+                // means that subtree carries no data.
+                clonedSlots = new Map(slots);
+            }
+            if (clonedSlots !== null) {
+                clonedSlots.set(parallelRouteKey, strippedChild);
+            }
+        }
+    }
+    if (tree.data === null && clonedSlots === null) {
+        // Neither this node nor any descendant carries data. Reuse it as-is.
+        // This is the common case for trees that never carried render output
+        // (e.g. route tree prefetch responses). Sound cast for the same reason.
+        return tree;
+    }
+    // Sound cast: clonedSlots is null here only if every child subtree was
+    // verified data-free by the loop above.
+    const strippedSlots = clonedSlots ?? slots;
+    return {
+        requestKey: tree.requestKey,
+        segment: tree.segment,
+        shellVaryPath: tree.shellVaryPath,
+        refreshState: tree.refreshState,
+        data: null,
+        varyPath: tree.varyPath,
+        slots: strippedSlots,
+        prefetchHints: tree.prefetchHints
+    };
+}
+function fulfillRouteCacheEntry(now, entry, root, couldBeIntercepted, canonicalUrl, renderedSearch, supportsPerSegmentPrefetching) {
+    const tree = root.tree;
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const fulfilledEntry = entry;
+    fulfilledEntry.status = _cachemap.EntryStatus.Fulfilled;
+    fulfilledEntry.root = createRootRouteTree(stripDataFromRouteTree(tree), stripDataFromRouteTree(root.head));
+    // Route structure is essentially static — it only changes on deploy.
+    // Always use the static stale time.
+    // NOTE: An exception is rewrites/redirects in middleware or proxy, which can
+    // change routes dynamically. We have other strategies for handling those.
+    //
+    // If the route tree has stale inlining hints (e.g. the initial RSC payload
+    // for a build-time static page, generated before collectPrefetchHints ran),
+    // immediately expire the entry so it gets re-fetched with correct hints.
+    // The segment data itself is still valid — only the route tree (which
+    // contains the hint bits) needs to be re-fetched.
+    if (tree.prefetchHints & _approutertypes.PrefetchHint.InliningHintsStale) {
+        fulfilledEntry.staleAt = -1;
+    } else {
+        fulfilledEntry.staleAt = now + _navigatereducer.STATIC_STALETIME_MS;
+    }
+    fulfilledEntry.couldBeIntercepted = couldBeIntercepted;
+    fulfilledEntry.canonicalUrl = canonicalUrl;
+    fulfilledEntry.renderedSearch = renderedSearch;
+    fulfilledEntry.supportsPerSegmentPrefetching = supportsPerSegmentPrefetching;
+    pingBlockedTasks(entry);
+    return fulfilledEntry;
+}
+function writeRouteIntoCache(now, pathname, search, nextUrl, root, couldBeIntercepted, canonicalUrl, renderedSearch, supportsPerSegmentPrefetching) {
+    const pendingEntry = createDetachedRouteCacheEntry();
+    const fulfilledEntry = fulfillRouteCacheEntry(now, pendingEntry, root, couldBeIntercepted, canonicalUrl, renderedSearch, supportsPerSegmentPrefetching);
+    const varyPath = (0, _varypath.getFulfilledRouteVaryPath)(pathname, search, nextUrl, couldBeIntercepted);
+    const isRevalidation = false;
+    (0, _cachemap.setInCacheMap)(routeCacheMap, varyPath, fulfilledEntry, isRevalidation);
+    return fulfilledEntry;
+}
+function fulfillSegmentCacheEntry(segmentCacheEntry, rsc, staleAt, varyParams, // Only static (per-segment PPR) responses can be ISR fallbacks; all other
+// callers pass false. Always assigned (even when false) so that re-fulfilling
+// a previously-fallback entry with a concrete response clears the flag and
+// ends the retry loop.
+isUpgradeableISRFallback, // What the payload reports, which replaces the expected values set by
+// upgradeToPendingSegment. See SegmentCacheEntryShared['stage'].
+stage, completeness) {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const fulfilledEntry = segmentCacheEntry;
+    fulfilledEntry.status = _cachemap.EntryStatus.Fulfilled;
+    fulfilledEntry.rsc = rsc;
+    fulfilledEntry.staleAt = staleAt;
+    fulfilledEntry.varyParams = varyParams;
+    fulfilledEntry.isUpgradeableISRFallback = isUpgradeableISRFallback;
+    fulfilledEntry.stage = stage;
+    fulfilledEntry.completeness = completeness;
+    if (process.env.NODE_ENV !== 'production' && completeness === _types.Completeness.FullyComplete && stage !== _types.AppStage.Navigation) {
+        // See upgradeToPendingSegment.
+        console.error('Internal Next.js error: a segment cache entry is fully complete, but ' + 'not at the navigation stage.');
+    }
+    // Resolve any listeners that were waiting for this data.
+    if (segmentCacheEntry.promise !== null) {
+        segmentCacheEntry.promise.resolve(fulfilledEntry);
+        // Free the promise for garbage collection.
+        fulfilledEntry.promise = null;
+    }
+    pingBlockedTasks(segmentCacheEntry);
+    return fulfilledEntry;
+}
+function rejectRouteCacheEntry(entry, staleAt) {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const rejectedEntry = entry;
+    rejectedEntry.status = _cachemap.EntryStatus.Rejected;
+    rejectedEntry.staleAt = staleAt;
+    pingBlockedTasks(entry);
+}
+function rejectSegmentCacheEntry(entry, staleAt) {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const rejectedEntry = entry;
+    rejectedEntry.status = _cachemap.EntryStatus.Rejected;
+    rejectedEntry.staleAt = staleAt;
+    if (entry.promise !== null) {
+        // NOTE: We don't currently propagate the reason the prefetch was canceled
+        // but we could by accepting a `reason` argument.
+        entry.promise.resolve(null);
+        entry.promise = null;
+    }
+    pingBlockedTasks(entry);
+}
+function convertRootFlightRouterStateToRouteTree(flightRouterState, renderedSearch, acc) {
+    return convertFlightRouterStateToRouteTree(flightRouterState, _segmentvalueencoding.ROOT_SEGMENT_REQUEST_KEY, null, renderedSearch, acc);
+}
+function rebaseInactiveRouteTree(treeToRebase) {
+    // A parallel route slot that the target route doesn't provide keeps the
+    // slot already active on the current route, under the new parent. The slot
+    // sits at the same route position, so its request keys and vary paths are
+    // unchanged: copy the structure and drop the payloads, which belong to the
+    // previous render and are reused separately by render-tree.
+    let slots = null;
+    if (treeToRebase.slots !== null) {
+        slots = new Map();
+        for (const [parallelRouteKey, child] of treeToRebase.slots){
+            slots.set(parallelRouteKey, rebaseInactiveRouteTree(child));
+        }
+    }
+    return {
+        requestKey: treeToRebase.requestKey,
+        segment: treeToRebase.segment,
+        varyPath: treeToRebase.varyPath,
+        shellVaryPath: treeToRebase.shellVaryPath,
+        refreshState: treeToRebase.refreshState,
+        data: null,
+        slots,
+        prefetchHints: treeToRebase.prefetchHints
+    };
+}
+function convertFlightRouterStateToRouteTree(flightRouterState, requestKey, parentPartialVaryPath, parentRenderedSearch, acc) {
+    const originalSegment = flightRouterState[0];
+    // This segment's param (if any) is a root param iff the segment is at or
+    // above the root layout, which the server marks directly.
+    const isRootParam = ((flightRouterState[4] ?? 0) & _approutertypes.PrefetchHint.IsRootLayoutOrAbove) !== 0;
+    // If the FlightRouterState has a refresh state, then this segment is part of
+    // an inactive parallel route. It has a different rendered search query than
+    // the outer parent route. In order to construct the inactive route correctly,
+    // we must restore the query that was originally used to render it.
+    const compressedRefreshState = flightRouterState[2] ?? null;
+    const refreshState = compressedRefreshState !== null ? {
+        canonicalUrl: compressedRefreshState[0],
+        renderedSearch: compressedRefreshState[1]
+    } : null;
+    // Use the incoming search params, even if the response has no new data for
+    // this segment. The base tree may still have the previous URL's. History
+    // restores pass in their saved search params instead.
+    const renderedSearch = refreshState !== null ? refreshState.renderedSearch : parentRenderedSearch;
+    const tree = (0, _decodeserverresponse.createRouteTreeNode)(originalSegment, isRootParam, requestKey, parentPartialVaryPath, renderedSearch, refreshState, acc);
+    const partialVaryPath = (0, _varypath.getPartialVaryPath)(tree.varyPath);
+    let slots = null;
+    const parallelRoutes = flightRouterState[1];
+    for(let parallelRouteKey in parallelRoutes){
+        const childRouterState = parallelRoutes[parallelRouteKey];
+        const childSegment = childRouterState[0];
+        // TODO: Eventually, the param values will not be included in the response
+        // from the server. We'll instead fill them in on the client by parsing
+        // the URL. This is where we'll do that.
+        const childRequestKeyPart = (0, _segmentvalueencoding.createSegmentRequestKeyPart)(childSegment);
+        const childRequestKey = (0, _segmentvalueencoding.appendSegmentRequestKeyPart)(requestKey, parallelRouteKey, childRequestKeyPart);
+        const childTree = convertFlightRouterStateToRouteTree(childRouterState, childRequestKey, partialVaryPath, renderedSearch, acc);
+        if (slots === null) {
+            slots = new Map();
+        }
+        slots.set(parallelRouteKey, childTree);
+    }
+    tree.slots = slots;
+    tree.prefetchHints = flightRouterState[4] ?? 0;
+    return tree;
+}
+function convertRouteTreeToFlightRouterState(routeTree) {
+    const parallelRoutes = {};
+    const slots = routeTree.slots;
+    if (slots !== null) {
+        for (const [parallelRouteKey, childTree] of slots){
+            parallelRoutes[parallelRouteKey] = convertRouteTreeToFlightRouterState(childTree);
+        }
+    }
+    const flightRouterState = [
+        routeTree.segment,
+        parallelRoutes,
+        null,
+        null
+    ];
+    if (routeTree.prefetchHints !== 0) {
+        flightRouterState[4] = routeTree.prefetchHints;
+    }
+    return flightRouterState;
+}
+async function fetchRouteOnCacheMiss(entry, key) {
+    // This function is allowed to use async/await because it contains the actual
+    // fetch that gets issued on a cache miss. Notice it writes the result to the
+    // cache entry directly, rather than return data that is then written by
+    // the caller.
+    const pathname = key.pathname;
+    const search = key.search;
+    const nextUrl = key.nextUrl;
+    const segmentPath = '/_tree';
+    const headers = {
+        [_approuterheaders.RSC_HEADER]: '1',
+        [_approuterheaders.NEXT_ROUTER_PREFETCH_HEADER]: _approuterheaders.NEXT_ROUTER_PREFETCH_STATIC,
+        [_approuterheaders.NEXT_ROUTER_SEGMENT_PREFETCH_HEADER]: segmentPath
+    };
+    if (nextUrl !== null) {
+        headers[_approuterheaders.NEXT_URL] = nextUrl;
+    }
+    try {
+        const url = new URL(pathname + search, location.origin);
+        let response;
+        let urlAfterRedirects;
+        if (isOutputExportMode) {
+            // In output: "export" mode, we can't use headers to request a particular
+            // segment. Instead, we encode the extra request information into the URL.
+            // This is not part of the "public" interface of the app; it's an internal
+            // Next.js implementation detail that the app developer should not need to
+            // concern themselves with.
+            //
+            // For example, to request a segment:
+            //
+            //   Path passed to <Link>:   /path/to/page
+            //   Path passed to fetch:    /path/to/page/__next-segments/_tree
+            //
+            //   (This is not the exact protocol, just an illustration.)
+            //
+            // Before we do that, though, we need to account for redirects. Even in
+            // output: "export" mode, a proxy might redirect the page to a different
+            // location, but we shouldn't assume or expect that they also redirect all
+            // the segment files, too.
+            //
+            // To check whether the page is redirected, previously we perform a range
+            // request of 64 bytes of the HTML document to check if the target page
+            // is part of this app (by checking if build id matches). Only if the target
+            // page is part of this app do we determine the final canonical URL.
+            //
+            // However, as mentioned in https://github.com/vercel/next.js/pull/85903,
+            // some popular static hosting providers (like Cloudflare Pages or Render.com)
+            // do not support range requests, in the worst case, the entire HTML instead
+            // of 64 bytes could be returned, which is wasteful.
+            //
+            // So instead, we drops the check for build id here, and simply perform
+            // a HEAD request to rejects 1xx/4xx/5xx responses, and then determine the
+            // final URL after redirects.
+            //
+            // NOTE: We could embed the route tree into the HTML document, to avoid
+            // a second request. We're not doing that currently because it would make
+            // the HTML document larger and affect normal page loads.
+            const headResponse = await (0, _fetch.fetch)(url, {
+                method: 'HEAD'
+            });
+            if (headResponse.status < 200 || headResponse.status >= 400) {
+                // The target page responded w/o a successful status code
+                // Could be a WAF serving a 403, or a 5xx from a backend
+                //
+                // Note that we can't use headResponse.ok here, because
+                // Response#ok returns `false` with 3xx responses.
+                rejectRouteCacheEntry(entry, Date.now() + REJECTION_BACKOFF_MS);
+                return null;
+            }
+            urlAfterRedirects = headResponse.redirected ? new URL(headResponse.url) : url;
+            response = await fetchPrefetchResponse(addSegmentPathToUrlInOutputExportMode(urlAfterRedirects, segmentPath), headers);
+        } else {
+            // "Server" mode. We can use request headers instead of the pathname.
+            // TODO: The eventual plan is to get rid of our custom request headers and
+            // encode everything into the URL, using a similar strategy to the
+            // "output: export" block above.
+            response = await fetchPrefetchResponse(url, headers);
+            urlAfterRedirects = response !== null && response.redirected ? new URL(response.url) : url;
+        }
+        if (!response || !response.ok || !response.body) {
+            // Server responded with an error, or with a miss. We should still cache
+            // the response, but we can try again after 10 seconds.
+            rejectRouteCacheEntry(entry, Date.now() + REJECTION_BACKOFF_MS);
+            return null;
+        }
+        // TODO: The canonical URL is the href without the origin. I think
+        // historically the reason for this is because the initial canonical URL
+        // gets passed as a prop to the top-level React component, which means it
+        // needs to be computed during SSR. If it were to include the origin, it
+        // would need to always be same as location.origin on the client, to prevent
+        // a hydration mismatch. To sidestep this complexity, we omit the origin.
+        //
+        // However, since this is neither a native URL object nor a fully qualified
+        // URL string, we need to be careful about how we use it. To prevent subtle
+        // mistakes, we should create a special type for it, instead of just string.
+        // Or, we should just use a (readonly) URL object instead. The type of the
+        // prop that we pass to seed the initial state does not need to be the same
+        // type as the state itself.
+        const canonicalUrl = (0, _createhreffromurl.createHrefFromUrl)(urlAfterRedirects);
+        // Check whether the response varies based on the Next-Url header.
+        const varyHeader = response.headers.get('vary');
+        const couldBeIntercepted = varyHeader !== null && varyHeader.includes(_approuterheaders.NEXT_URL);
+        // TODO: The `closed` promise was originally used to track when a streaming
+        // network connection closes, so the scheduler could limit concurrent
+        // connections. Now that prefetch responses are buffered, `closed` is
+        // resolved immediately after buffering — before the outer function even
+        // returns. This mechanism is only still meaningful for legacy full
+        // prefetches, which use incremental streaming. Consider removing the
+        // `closed` plumbing for buffered prefetch paths.
+        const closed = (0, _promisewithresolvers.createPromiseWithResolvers)();
+        // Note this doesn't imply PPR is enabled for the route: fully static
+        // routes serve from the per-segment cache too. What it does tell us is
+        // that per-segment prefetching is supported, which is what the route
+        // entry records below.
+        const supportsPerSegmentPrefetching = wasServedFromPerSegmentCache(response);
+        // Decode the response. Routes that support per-segment prefetching
+        // respond from static storage; other routes respond with a live render
+        // (see the isRouteTreePrefetchRequest branch in
+        // walk-tree-with-flight-router-state). Both are
+        // NavigationFlightResponses carrying a buildId and a structure-only
+        // transport tree — which is all this flow reads — so one decode path
+        // serves both.
+        const buffer = await bufferPrefetchResponseBody(response.body);
+        closed.resolve();
+        (0, _cachemap.setSizeInCacheMap)(entry, buffer.byteLength);
+        const serverData = await (0, _fetchserverresponse.decodeBufferedResponse)(buffer, headers);
+        if ((response.headers.get(_constants.NEXT_NAV_DEPLOYMENT_ID_HEADER) ?? serverData.b) !== (0, _navigationbuildid.getNavigationBuildId)()) {
+            // The server build does not match the client. Treat as a 404. During
+            // an actual navigation, the router will trigger an MPA navigation.
+            // TODO: We should cache the fact that this is an MPA navigation.
+            rejectRouteCacheEntry(entry, Date.now() + REJECTION_BACKOFF_MS);
+            return null;
+        }
+        const transportData = serverData.t;
+        if (transportData === undefined || serverData.n !== undefined) {
+            // The response carries no route tree (e.g. it's an MPA navigation), so
+            // there's nothing to cache.
+            rejectRouteCacheEntry(entry, Date.now() + REJECTION_BACKOFF_MS);
+            return null;
+        }
+        // Get the params that were used to render the target page. These may
+        // be different from the params in the request URL, if the page
+        // was rewritten. The rendered pathname is also used to fill in the param
+        // values the server omitted from the response (omitting them keeps the
+        // response cacheable across param values).
+        const renderedPathname = (0, _routeparams.getRenderedPathname)(response);
+        const renderedSearch = (0, _routeparams.getRenderedSearch)(response);
+        // Decode the server-sent tree into the RouteTree format used by the
+        // client cache.
+        //
+        // During this traversal, we accumulate additional data into this
+        // "accumulator" object.
+        const acc = {
+            metadataVaryPath: null,
+            treeDivergedFromBase: false
+        };
+        const routeTree = (0, _decodeserverresponse.decodeTransportTreeIntoRouteTree)(transportData.t, null, // The tree is structure-only (no data nodes), so there are no vary
+        // params to decode...
+        null, // ...and no partiality either; the conservative value is never read.
+        true, renderedPathname, renderedSearch, acc);
+        const metadataVaryPath = acc.metadataVaryPath;
+        if (metadataVaryPath === null) {
+            rejectRouteCacheEntry(entry, Date.now() + REJECTION_BACKOFF_MS);
+            return null;
+        }
+        (0, _optimisticroutes.discoverKnownRoute)(Date.now(), pathname, search, nextUrl, entry, {
+            tree: routeTree,
+            head: createMetadataRouteTree(metadataVaryPath, routeTree.prefetchHints, null)
+        }, couldBeIntercepted, canonicalUrl, renderedSearch, supportsPerSegmentPrefetching, false // hasDynamicRewrite
+        );
+        if (!couldBeIntercepted) {
+            // This route will never be intercepted. So we can use this entry for all
+            // requests to this route, regardless of the Next-Url header. This works
+            // because when reading the cache we always check for a valid
+            // non-intercepted entry first.
+            // Re-key the entry. The `set` implementation handles removing it from
+            // its previous position in the cache. We don't need to do anything to
+            // update the LRU, because the entry is already in it.
+            // TODO: Treat this as an upsert — should check if an entry already
+            // exists at the new keypath, and if so, whether we should keep that
+            // one instead.
+            const fulfilledVaryPath = (0, _varypath.getFulfilledRouteVaryPath)(pathname, search, nextUrl, couldBeIntercepted);
+            const isRevalidation = false;
+            (0, _cachemap.setInCacheMap)(routeCacheMap, fulfilledVaryPath, entry, isRevalidation);
+        }
+        // Return a promise that resolves when the network connection closes, so
+        // the scheduler can track the number of concurrent network connections.
+        return {
+            value: null,
+            closed: closed.promise
+        };
+    } catch (error) {
+        // Either the connection itself failed, or something bad happened while
+        // decoding the response.
+        rejectRouteCacheEntry(entry, getPrefetchErrorStaleAt(error));
+        return null;
+    }
+}
+// When a static (per-segment PPR) prefetch receives an upgradeable fallback
+// shell, the localized retry loop re-issues the same fetch after this delay to
+// pick up the concrete version once the server's background regeneration
+// finishes.
+const FALLBACK_RETRY_DELAY_MS = 2000;
+// Maximum number of fallback retries per task, to avoid looping indefinitely
+// if the server keeps returning a fallback (e.g. misconfiguration).
+const MAX_FALLBACK_RETRIES = 3;
+async function fetchSegmentPrefetchesUsingStaticRequest(task, route, routeKey, tree, // The pending cache entries this task spawned for the bundle, keyed by
+// segment request key. The response fulfills them when it arrives.
+spawnedEntries, // The stage the bundle's entries were spawned at: the shell, or the whole
+// prerender (Navigation). The request is the same either way. This only
+// controls which payload of the response fulfills the entries.
+stage) {
+    // This function is allowed to use async/await because it contains the actual
+    // fetch that gets issued on a cache miss. Notice it writes the result to the
+    // cache entry directly, rather than return data that is then written by
+    // the caller.
+    //
+    // Segment fetches are non-blocking so we don't need to ping the scheduler
+    // on completion.
+    let isUpgradeableISRFallback;
+    try {
+        isUpgradeableISRFallback = await fetchAndWritePerSegmentPrefetchResponse(task, route, routeKey, tree, spawnedEntries, stage, // Write the response even if it's an upgradeable fallback shell — the
+        // fallback content is better than nothing while the retry loop waits
+        // for the concrete version.
+        false);
+    } catch (error) {
+        // The connection failed, or the response couldn't be decoded. Reject the
+        // pending entries so they don't stay Pending forever, and get retried
+        // once the entry expires.
+        markCacheCompleteEntriesAsNeedingRuntime(spawnedEntries);
+        rejectSegmentEntriesIfStillPending(spawnedEntries, getPrefetchErrorStaleAt(error));
+        return null;
+    }
+    if (isUpgradeableISRFallback === null) {
+        // The response was fetched but isn't usable yet (server error/miss, empty
+        // data, or a build-id mismatch — the server may be transiently unready).
+        // Reject with a short backoff so the entries are retried soon.
+        markCacheCompleteEntriesAsNeedingRuntime(spawnedEntries);
+        rejectSegmentEntriesIfStillPending(spawnedEntries, Date.now() + REJECTION_BACKOFF_MS);
+        return null;
+    }
+    return {
+        value: null,
+        // The response is fully buffered before it's decoded, so the network
+        // connection is already closed by the time the fetch returns. See TODO
+        // in fetchRouteOnCacheMiss about removing `closed` for buffered
+        // prefetch paths.
+        closed: Promise.resolve()
+    };
+}
+/**
+ * Sends one segment-bundle prefetch request and writes its response into the
+ * cache. The response is decoded in full, and again cut off where the shell
+ * ends, if it says where that is. writeResponsePayloadsIntoCache decides
+ * which of the two fulfills the spawned entries.
+ *
+ * Returns whether the response was an upgradeable ISR fallback (the page
+ * hadn't been prerendered with these params yet). Returns null if the
+ * response isn't usable yet: a server error or miss, no data, or a different
+ * build. Nothing is written then, and it's worth retrying. Throws if the
+ * connection failed or the response couldn't be decoded. Sending the same
+ * request again won't fix that, so callers give up.
+ *
+ * If the response is an upgradeable fallback, this also starts the task's
+ * fallback retry loop, at most once per task. The loop starts before the
+ * fallback is written. See the comment where it starts.
+ *
+ * The retry loop calls this again to resend the same request, with its own
+ * pending entries and `discardFallbackResponse`, so a response that's still a
+ * fallback isn't written over the one we already have.
+ */ async function fetchAndWritePerSegmentPrefetchResponse(task, route, routeKey, tree, spawnedEntries, stage, // When true, a response that is still an upgradeable fallback shell is
+// discarded instead of written (the fallback-retry loop's re-issued
+// requests).
+discardFallbackResponse) {
+    // Use the canonical URL to request the segment, not the original URL. These
+    // are usually the same, but the canonical URL will be different if the route
+    // tree response was redirected. To avoid an extra waterfall on every segment
+    // request, we pass the redirected URL instead of the original one.
+    const url = new URL(route.canonicalUrl, location.origin);
+    const nextUrl = routeKey.nextUrl;
+    let normalizedRequestKey;
+    if (tree.segment === _segmentvalueencoding.HEAD_REQUEST_KEY) {
+        // The head's request key is its client cache identity; the server only
+        // knows the head by its bare marker, which is also the head node's
+        // segment (see createMetadataRouteTree).
+        normalizedRequestKey = _segmentvalueencoding.HEAD_REQUEST_KEY;
+    } else if (tree.requestKey === _segmentvalueencoding.ROOT_SEGMENT_REQUEST_KEY) {
+        // The root segment is a special case. To simplify the server-side
+        // handling of these requests, we encode the root segment path as
+        // `_index` instead of as an empty string. This should be treated as
+        // an implementation detail and not as a stable part of the protocol.
+        // It just needs to match the equivalent logic that happens when
+        // prerendering the responses. It should not leak outside of Next.js.
+        normalizedRequestKey = '/_index';
+    } else {
+        normalizedRequestKey = tree.requestKey;
+    }
+    const headers = {
+        [_approuterheaders.RSC_HEADER]: '1',
+        [_approuterheaders.NEXT_ROUTER_PREFETCH_HEADER]: _approuterheaders.NEXT_ROUTER_PREFETCH_STATIC,
+        [_approuterheaders.NEXT_ROUTER_SEGMENT_PREFETCH_HEADER]: normalizedRequestKey
+    };
+    if (nextUrl !== null) {
+        headers[_approuterheaders.NEXT_URL] = nextUrl;
+    }
+    const requestUrl = isOutputExportMode ? addSegmentPathToUrlInOutputExportMode(url, normalizedRequestKey) : url;
+    const response = await fetchPrefetchResponse(requestUrl, headers);
+    if (!response || !response.ok || // Theoretically this check should never fail, because we only issue
+    // requests for segments once we've verified that the route supports PPR.
+    !wasServedFromPerSegmentCache(response) || !response.body) {
+        // Server responded with an error or a miss — fetched but not usable.
+        return null;
+    }
+    const buffer = await bufferPrefetchResponseBody(response.body);
+    // Parse the response. Always a PrefetchFlightResponse. A connection drop
+    // or malformed stream throws here, which propagates to the caller as a
+    // non-retryable failure.
+    const serverResponse = await (0, _fetchserverresponse.decodeBufferedResponse)(buffer, headers);
+    if (serverResponse.t === undefined) {
+        // The response carries no segment data at all — not usable.
+        // writeServerResponseIntoCache checks this again, but this fetch-layer
+        // copy is deliberate: it must run before the fallback-retry loop is
+        // started and before the payload writes below, neither of which should
+        // happen for an empty response.
+        return null;
+    }
+    if ((response.headers.get(_constants.NEXT_NAV_DEPLOYMENT_ID_HEADER) ?? serverResponse.b) !== (0, _navigationbuildid.getNavigationBuildId)()) {
+        // The server build does not match the client. Treat as a 404. During
+        // an actual navigation, the router will trigger an MPA navigation.
+        return null;
+    }
+    // True if the server served an upgradeable fallback shell (the page hadn't
+    // been prerendered with concrete params yet, but the route can be
+    // upgraded once the server's background regeneration finishes).
+    const isUpgradeableISRFallback = serverResponse.f === true;
+    if (isUpgradeableISRFallback) {
+        if (discardFallbackResponse) {
+            // Still a fallback — the server hasn't finished regenerating. Don't
+            // write it; the retry loop will re-issue the request.
+            return true;
+        }
+        // Drive a localized retry loop to pick up the concrete version once the
+        // server's background regeneration finishes. Only the first fallback
+        // response per task starts a loop (`fallbackRetryStatus === Empty`);
+        // once it leaves Empty, no second loop is started — sibling bundle
+        // responses that also got a fallback don't, and neither does a re-hover.
+        //
+        // The transition to Pending must happen BEFORE the fallback content is
+        // written below: fulfilling an entry pings the tasks blocked on it, and
+        // a scheduler pass that ran before the transition would observe a
+        // fulfilled fallback entry with the retry gate still Empty and spawn a
+        // duplicate revalidation request (see isUpgradeableISRFallbackRetry in
+        // pingSegmentBundle in scheduler.ts).
+        if (task.fallbackRetryStatus === _cachemap.EntryStatus.Empty && !task.isCanceled) {
+            task.fallbackRetryStatus = _cachemap.EntryStatus.Pending;
+            // Fire-and-forget: the loop drives itself via timers and pings the
+            // task on success.
+            void retryUpgradeableFallbackPrefetch(task, route, routeKey, tree, spawnedEntries);
+        }
+    }
+    // If the response lists where its shell ends, decode the bytes again, cut
+    // off there. That gives us the shell: each segment's param-dependent rows
+    // come after the cut, so they decode as pending and render as the param
+    // fallback. Values like `u` and `isPartial` that resolve after the cut read
+    // as pending too, so a runtime data access after the shell doesn't count
+    // against the shell.
+    //
+    // If `a` is missing, the page wasn't staged (see renderSegmentPrefetch), so
+    // there's no shell. An unresolved `a` would be a bug, but we treat it the
+    // same. The scheduler then skips these segments instead of sending a
+    // runtime request. That costs a shell prefetch, but never puts content
+    // from after the shell where a shell belongs.
+    const stageByteLengths = serverResponse.a !== undefined ? (0, _rsctransport.readFulfilledValue)(serverResponse.a, undefined) : undefined;
+    let shellResponse;
+    if (stageByteLengths === undefined) {
+        shellResponse = null;
+    } else if (stageByteLengths.length === 0) {
+        // The shell ends at the end of the response.
+        shellResponse = serverResponse;
+    } else {
+        try {
+            shellResponse = await (0, _fetchserverresponse.decodeBufferedResponse)(buffer.subarray(0, stageByteLengths[_types.AppStage.Shell]), headers);
+        } catch  {
+            // The truncated prefix couldn't be decoded. Treat it as if no shell
+            // exists; the full payload is still usable. (If the bundle was spawned
+            // for the shell, its entries are rejected, and the scheduler skips them
+            // instead of sending a runtime request. See
+            // writeResponsePayloadsIntoCache.)
+            shellResponse = null;
+        }
+    }
+    // If the response lists where the prefetch stage ends, decode the bytes up
+    // to there, just to read `u`. That tells us whether anything up to the end
+    // of the prefetch stage read runtime data. If the prefix can't be decoded,
+    // we only use the full payload's `u`, as if no offset was listed.
+    const prefetchStageByteLength = stageByteLengths?.[_types.AppStage.Prefetch];
+    let prefetchStageNeedsRuntimeRequest = undefined;
+    if (prefetchStageByteLength !== undefined) {
+        try {
+            const prefetchStageResponse = await (0, _fetchserverresponse.decodeBufferedResponse)(buffer.subarray(0, prefetchStageByteLength), headers);
+            prefetchStageNeedsRuntimeRequest = prefetchStageResponse.u;
+        } catch  {}
+    }
+    // The pathname the page was rendered for, derived the same way the route
+    // tree fetch derives it (the rewritten-path header when the request was
+    // rewritten, the request URL otherwise) so the vary paths computed from
+    // this response's decoded tree agree with the ones on the route entry's
+    // tree. In output: "export" mode the response URL has the segment filename
+    // appended to the pathname, so derive it from the page URL instead
+    // (rewrites don't exist on a static host).
+    const renderedPathname = isOutputExportMode ? (0, _routeparams.getPathnameFromRequestURL)(url) : (0, _routeparams.getRenderedPathname)(response);
+    // Write the payloads into the cache. Each payload is decoded like any
+    // other server response — a root-anchored tree plus an optional head, with
+    // no base overlay (the response covers its own spine) — and written
+    // through the same path as a live-render response. Notes on the
+    // arguments:
+    // - Dynamic segments the server sent without a param value (`k: null`) are
+    //   parsed from the rendered pathname, and the rendered search is the one
+    //   the route tree was built with, so the decoded tree's vary paths agree
+    //   with the ones on the route entry's tree.
+    // - The build id was already verified above, so none is passed.
+    // - The response-level staleness is only a fallback, for segments that
+    //   don't carry their own staleTime (per-segment responses normally
+    //   always do).
+    // - Response-level partiality is unused for per-segment writes — each
+    //   segment (and the head) carries its own partiality via the staged
+    //   promise encoding, which the decode reads in preference to the
+    //   response-level value — so the conservative value (true) is passed.
+    // - The head is keyed at the route's own metadata vary path: the head has
+    //   no tree position, so the decode could only derive a vary path for it
+    //   from a page node in the payload's own tree. A per-segment response
+    //   carries only the spine from the root to the requested segment, so any
+    //   response whose terminal isn't a page has no page node to key the head
+    //   from; the standalone head response is one such case.
+    const now = Date.now();
+    const metadataVaryPath = route.root.head.varyPath;
+    writeResponsePayloadsIntoCache(now, stage, serverResponse, shellResponse, prefetchStageNeedsRuntimeRequest, null, // The payloads are root-anchored (no base tree), so there's no
+    // prediction to diverge from.
+    null, renderedPathname, route.renderedSearch, undefined, now + _navigatereducer.STATIC_STALETIME_MS, true, metadataVaryPath, spawnedEntries, buffer.byteLength, task.segmentCacheMap);
+    return isUpgradeableISRFallback;
+}
+/**
+ * Reads a stale-at time from the staleTime async iterable of a fully-buffered
+ * response — stage decodes, which go through
+ * `bufferPrefetchResponseBody`. Drains synchronously via
+ * `readFulfilledStaleTimeSeconds` (see decode-server-response). A missing
+ * iterable, or a truncated shell decode whose value landed past the
+ * boundary, reads as absent and falls back to the static stale time.
+ *
+ * For the one response kind that isn't buffered when read — a legacy full
+ * response — use `resolveStaleAt` instead, since its values aren't
+ * materialized synchronously.
+ */ function readFulfilledStaleAt(now, staleTime) {
+    if (staleTime === undefined) {
+        return now + _navigatereducer.STATIC_STALETIME_MS;
+    }
+    const staleTimeSeconds = (0, _decodeserverresponse.readFulfilledStaleTimeSeconds)(staleTime);
+    if (staleTimeSeconds === null) {
+        return now + _navigatereducer.STATIC_STALETIME_MS;
+    }
+    return now + getStaleTimeMs(staleTimeSeconds);
+}
+/**
+ * The localized retry loop for an upgradeable fallback shell. Re-issues the
+ * exact same segment-bundle request up to MAX_FALLBACK_RETRIES times,
+ * FALLBACK_RETRY_DELAY_MS apart, until the server returns the concrete
+ * (upgraded) version. The fetch writes the upgraded response through the
+ * same payload writes as the initial fetch, so every slot the initial fetch
+ * wrote, including the shell paths, is upgraded. On success the loop pings
+ * the task, so the task's *other* fallback segments get re-attempted. If
+ * every attempt is still a fallback (or fails), it gives up.
+ *
+ * Conceptually the whole loop is one request. Until it settles, it's in
+ * flight for every segment in the bundle, so it owns a pending entry in each
+ * segment's revalidation slot, expecting what a static request returns: the
+ * whole prerender. A prefetch that needs more than the fallback waits on
+ * those entries instead of sending its own request. The concrete version
+ * fulfills them. If the loop gives up, it rejects them, and the prefetch
+ * moves on to a runtime request.
+ *
+ * A loop runs at most once per task, ever (fetchAndWritePerSegmentPrefetchResponse
+ * gates on `fallbackRetryStatus === Empty`, set to `Pending` before this runs
+ * and never reset to `Empty`). The sleep timer is never `clearTimeout`-ed, so
+ * the awaited sleep always settles; the loop simply checks `isCanceled` after
+ * waking and bails if the task was canceled in the meantime. On success the
+ * status becomes `Fulfilled`; on any non-success exit (exhausted retries,
+ * fetch error, or cancel) it becomes `Rejected`.
+ */ async function retryUpgradeableFallbackPrefetch(task, route, routeKey, tree, // The entries the initial fetch spawned. The fallback content settles
+// them; the loop only uses their keys.
+spawnedEntries) {
+    // This runs before the initial fetch writes the fallback, so a prefetch
+    // pinged by that write already sees the loop's pending entries.
+    const now = Date.now();
+    const loopEntries = new Map();
+    const addLoopEntries = (node)=>{
+        if (spawnedEntries.has(node.requestKey)) {
+            const revalidatingEntry = readOrCreateRevalidatingSegmentEntry(now, task.segmentCacheMap, (0, _varypath.getSegmentVaryPathForRequest)(_types.AppStage.Navigation, node), (0, _varypath.getStaticSegmentVaryPathForRequest)(_types.AppStage.Navigation, node));
+            if (revalidatingEntry.status === _cachemap.EntryStatus.Empty) {
+                // A pending entry records what we expect the response to be, so other
+                // prefetches can wait for it instead of sending their own request. A
+                // static response never stops at the prefetch stage, so we expect the
+                // navigation stage. When the response arrives, it decides the actual
+                // values. Fallbacks are only upgradeable with Partial Prefetching,
+                // where a static request is expected to be cache complete.
+                loopEntries.set(node.requestKey, upgradeToPendingSegment(revalidatingEntry, _types.AppStage.Navigation, _types.Completeness.CacheComplete));
+            }
+        }
+        if (node.slots !== null) {
+            for (const child of node.slots.values()){
+                addLoopEntries(child);
+            }
+        }
+    };
+    addLoopEntries(route.root.tree);
+    addLoopEntries(route.root.head);
+    for(let attempt = 0; attempt < MAX_FALLBACK_RETRIES; attempt++){
+        await new Promise((resolve)=>setTimeout(resolve, FALLBACK_RETRY_DELAY_MS));
+        if (task.isCanceled) {
+            break;
+        }
+        let isUpgradeableISRFallback;
+        try {
+            isUpgradeableISRFallback = await fetchAndWritePerSegmentPrefetchResponse(task, route, routeKey, tree, loopEntries, // The concrete version's full payload fulfills the loop's entries.
+            _types.AppStage.Navigation, // A response that is still a fallback shell is discarded rather than
+            // pointlessly re-written over the identical fallback content the
+            // initial fetch already cached. The loop's entries stay pending.
+            true);
+        } catch  {
+            break;
+        }
+        if (task.isCanceled) {
+            break;
+        }
+        if (isUpgradeableISRFallback === null) {
+            continue;
+        }
+        if (isUpgradeableISRFallback) {
+            continue;
+        }
+        // Success: the server returned the concrete (upgraded) version, and the
+        // fetch wrote it into the cache. The task's other fallback segments are
+        // now allowed to revalidate.
+        task.fallbackRetryStatus = _cachemap.EntryStatus.Fulfilled;
+        (0, _scheduler.pingPrefetchTask)(task);
+        return;
+    }
+    // The loop finished without success (exhausted its retries, broke out on a
+    // fetch error, or the task was canceled). It won't run again for this task.
+    task.fallbackRetryStatus = _cachemap.EntryStatus.Rejected;
+    // A static request that gave up didn't deliver anything we can count on,
+    // so its rejected entries keep the weakest value instead of what we hoped
+    // for. Then a runtime request isn't held back by them. It's not a failed
+    // runtime request, so there's nothing for a runtime request to wait out.
+    const staleAt = Date.now() + REJECTION_BACKOFF_MS;
+    for (const entry of loopEntries.values()){
+        if (entry.status === _cachemap.EntryStatus.Pending) {
+            entry.stage = _types.AppStage.Shell;
+            entry.completeness = _types.Completeness.NeedsRuntime;
+            rejectSegmentCacheEntry(entry, staleAt);
+        }
+    }
+}
+async function fetchSegmentPrefetchesUsingRuntimeRequest(task, route, // The stage the request asks for.
+stage, // What we expect the request to return: CacheComplete for a runtime
+// prefetch, FullyComplete for a legacy dynamic one. The spawned entries
+// were created with the same value.
+completeness, requestTree, spawnedEntries) {
+    const key = task.key;
+    const url = new URL(route.canonicalUrl, location.origin);
+    const nextUrl = key.nextUrl;
+    // When the request tree was derived from a predicted route entry, pass the
+    // node it was predicted from to the write path so the prediction can be
+    // disabled if the server's rendered tree diverges from it. For an entry
+    // the server resolved this is null: a divergence from it says nothing
+    // about route prediction, and its unfulfilled entries take the usual
+    // backoff.
+    let dynamicRequestTree;
+    let predictedFrom;
+    if (spawnedEntries.size === 1 && spawnedEntries.has(route.root.head.requestKey)) {
+        // Only the head is pending, so ask the server for metadata only: it skips
+        // the segments and renders just the head. The stub is not derived from
+        // the route entry, so divergence from it carries no signal.
+        dynamicRequestTree = MetadataOnlyRequestTree;
+        predictedFrom = null;
+    } else {
+        dynamicRequestTree = requestTree;
+        predictedFrom = route.predictedFrom;
+    }
+    const headers = {
+        [_approuterheaders.RSC_HEADER]: '1',
+        [_approuterheaders.NEXT_ROUTER_STATE_TREE_HEADER]: (0, _flightdatahelpers.prepareFlightRouterStateForRequest)(dynamicRequestTree)
+    };
+    if (nextUrl !== null) {
+        headers[_approuterheaders.NEXT_URL] = nextUrl;
+    }
+    if (completeness === _types.Completeness.FullyComplete) {
+        if (stage === _types.AppStage.Shell) {
+            // The legacy loading-boundary prefetch.
+            headers[_approuterheaders.NEXT_ROUTER_PREFETCH_HEADER] = _approuterheaders.NEXT_ROUTER_PREFETCH_STATIC;
+        } else {
+        // We omit the prefetch header from a legacy full prefetch because it's
+        // essentially just a navigation request that happens ahead of time —
+        // it should include all the same data in the response.
+        }
+    } else {
+        switch(stage){
+            case _types.AppStage.Shell:
+                headers[_approuterheaders.NEXT_ROUTER_PREFETCH_HEADER] = _approuterheaders.NEXT_ROUTER_PREFETCH_RUNTIME_SHELL;
+                break;
+            case _types.AppStage.Prefetch:
+                headers[_approuterheaders.NEXT_ROUTER_PREFETCH_HEADER] = _approuterheaders.NEXT_ROUTER_PREFETCH_RUNTIME_PREFETCH;
+                break;
+            case _types.AppStage.Navigation:
+                headers[_approuterheaders.NEXT_ROUTER_PREFETCH_HEADER] = _approuterheaders.NEXT_ROUTER_PREFETCH_RUNTIME_NAVIGATION;
+                break;
+            default:
+                stage;
+        }
+    }
+    try {
+        const response = await fetchPrefetchResponse(url, headers);
+        if (!response || !response.ok || !response.body) {
+            // Server responded with an error, or with a miss. We should still cache
+            // the response, but we can try again after 10 seconds.
+            rejectSegmentEntriesIfStillPending(spawnedEntries, Date.now() + REJECTION_BACKOFF_MS);
+            return null;
+        }
+        const renderedSearch = (0, _routeparams.getRenderedSearch)(response);
+        if (renderedSearch !== route.renderedSearch) {
+            // The search params that were used to render the target page are
+            // different from the search params in the request URL. This only happens
+            // when there's a dynamic rewrite in between the tree prefetch and the
+            // data prefetch.
+            // TODO: For now, since this is an edge case, we reject the prefetch, but
+            // the proper way to handle this is to evict the stale route tree entry
+            // then fill the cache with the new response.
+            rejectSegmentEntriesIfStillPending(spawnedEntries, Date.now() + REJECTION_BACKOFF_MS);
+            return null;
+        }
+        // Track when the network connection closes. Only meaningful for legacy
+        // full prefetches which use incremental streaming. For buffered
+        // paths, this is resolved immediately — see TODO in fetchRouteOnCacheMiss.
+        const closed = (0, _promisewithresolvers.createPromiseWithResolvers)();
+        // The response's bytes, kept as they're passed to the decoder, so
+        // prefixes (like the shell) can be cut from them.
+        let responseChunks = null;
+        let fulfilledEntries = null;
+        let bufferedResponseSize = null;
+        let serverDataPromise;
+        if (completeness === _types.Completeness.FullyComplete && stage === _types.AppStage.Navigation) {
+            // Legacy full prefetches are dynamic responses stored in the prefetch cache.
+            // They don't carry vary params or other cache metadata, so there's no
+            // need to buffer them. Use the incremental version to allow data to be
+            // processed as it arrives. We only keep their bytes with Cached
+            // Navigations.
+            if (process.env.__NEXT_CACHE_COMPONENTS && process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS) {
+                responseChunks = [];
+            }
+            const prefetchStream = createIncrementalPrefetchResponseStream(response.body, closed.resolve, function onChunk(chunk, totalBytesReceivedSoFar) {
+                if (responseChunks !== null) {
+                    responseChunks.push(chunk);
+                }
+                // Incrementally update the size of the cache entry in the LRU.
+                // When processing a dynamic response, we don't know how large each
+                // individual segment is, so approximate by assigning each segment
+                // the average of the total response size.
+                if (fulfilledEntries === null) {
+                    // Haven't received enough data yet to know which segments
+                    // were included.
+                    return;
+                }
+                const averageSize = totalBytesReceivedSoFar / fulfilledEntries.length;
+                for (const entry of fulfilledEntries){
+                    (0, _cachemap.setSizeInCacheMap)(entry, averageSize);
+                }
+            });
+            serverDataPromise = (0, _fetchserverresponse.createFromNextReadableStream)(prefetchStream, headers, {
+                allowPartialStream: true
+            });
+        } else {
+            const buffer = await bufferPrefetchResponseBody(response.body);
+            closed.resolve();
+            bufferedResponseSize = buffer.byteLength;
+            responseChunks = [
+                buffer
+            ];
+            serverDataPromise = (0, _fetchserverresponse.decodeBufferedResponse)(buffer, headers);
+        }
+        const serverData = await serverDataPromise;
+        const now = Date.now();
+        const staleAt = await resolveStaleAt(now, serverData.s, response);
+        const buildId = response.headers.get(_constants.NEXT_NAV_DEPLOYMENT_ID_HEADER) ?? serverData.b;
+        // Cut the shell out of the response, if it has one, and decode up to the
+        // end of the prefetch stage, just to read `u`. If that prefix can't be
+        // decoded, we only use the full payload's `u`. We can only do this if we
+        // kept the response's bytes.
+        let shellResponse = null;
+        let prefetchStageResponse = null;
+        if (responseChunks !== null) {
+            shellResponse = await resolveStageResponse(responseChunks, serverData, _types.AppStage.Shell, headers);
+            prefetchStageResponse = await resolveStageResponse(responseChunks, serverData, _types.AppStage.Prefetch, headers);
+            // Every prefix has been cut, so stop keeping the response's bytes.
+            responseChunks = null;
+        }
+        // Runtime prefetch responses are partial when the server marks the
+        // response as '~' (Partial). Legacy dynamic prefetch responses are always
+        // complete.
+        const isFullResponsePartial = completeness === _types.Completeness.CacheComplete && response.isPartial;
+        let entriesToFulfill = spawnedEntries;
+        // A rejected `u` row counts as true, the same way the server reads it.
+        const fullPayloadReadRuntimeData = serverData.u !== undefined && (0, _rsctransport.readFulfilledValue)(serverData.u, false, /* rejectedValue */ true) === true;
+        // If we couldn't cut out the prefetch stage, we go by the full payload.
+        const prefetchStageReadRuntimeData = prefetchStageResponse?.u === undefined || (0, _rsctransport.readFulfilledValue)(prefetchStageResponse.u, false, /* rejectedValue */ true) === true;
+        if (completeness === _types.Completeness.CacheComplete && fullPayloadReadRuntimeData && (stage === _types.AppStage.Navigation || prefetchStageReadRuntimeData)) {
+            // We sent a runtime request, but got back a static prerender that
+            // still needs runtime data, for example a stale prerender. A runtime
+            // request that comes back short of what it asked for is a failed
+            // attempt. We reject the spawned entries, so their backoff limits how
+            // often we retry. The payload is still written, but it doesn't replace a
+            // rejected entry. A link that asked for the navigation stage can't use a
+            // prerender that read runtime data at all, even if its prefetch stage is
+            // cache complete.
+            rejectSegmentEntriesIfStillPending(spawnedEntries, now + REJECTION_BACKOFF_MS);
+            entriesToFulfill = null;
+        }
+        // The stage we expect the request to reach. A runtime prefetch reaches
+        // the stage it asks for. A legacy dynamic prefetch reaches the navigation
+        // stage.
+        const expectedStage = completeness === _types.Completeness.FullyComplete ? _types.AppStage.Navigation : stage;
+        // Aside from writing the data into the cache, this also returns the
+        // entries that were fulfilled, so we can streamingly update their sizes
+        // in the LRU as more data comes in (legacy full responses, which
+        // stream).
+        fulfilledEntries = writeResponsePayloadsIntoCache(now, expectedStage, serverData, shellResponse, prefetchStageResponse?.u, dynamicRequestTree, predictedFrom, // Navigation responses always include the param values in the tree, so
+        // there's no pathname to parse them from (nor a need to).
+        null, renderedSearch, buildId, staleAt, isFullResponsePartial, null, entriesToFulfill, bufferedResponseSize, task.segmentCacheMap);
+        // Return a promise that resolves when the network connection closes, so
+        // the scheduler can track the number of concurrent network connections.
+        return {
+            value: null,
+            closed: closed.promise
+        };
+    } catch (error) {
+        rejectSegmentEntriesIfStillPending(spawnedEntries, getPrefetchErrorStaleAt(error));
+        return null;
+    }
+}
+// A static request that failed delivered nothing, so it mustn't hold back a
+// runtime request that could deliver more. Only Partial Prefetching expects a
+// static request to be cache complete, and only there can a runtime request
+// follow.
+function markCacheCompleteEntriesAsNeedingRuntime(entries) {
+    for (const entry of entries.values()){
+        if (entry.status === _cachemap.EntryStatus.Pending && entry.completeness === _types.Completeness.CacheComplete) {
+            entry.completeness = _types.Completeness.NeedsRuntime;
+        }
+    }
+}
+function rejectSegmentEntriesIfStillPending(entries, staleAt) {
+    for (const entry of entries.values()){
+        if (entry.status === _cachemap.EntryStatus.Pending) {
+            rejectSegmentCacheEntry(entry, staleAt);
+        }
+    }
+}
+/**
+ * Writes a prefetch response's payloads into the cache: the full payload,
+ * plus its shell payload when the response carries one. This is the write
+ * orchestration shared by the prefetch response kinds — per-segment
+ * static responses (fetchAndWritePerSegmentPrefetchResponse) and
+ * live-render responses (fetchSegmentPrefetchesUsingRuntimeRequest, and the
+ * prefetch response a navigation carries, via
+ * bufferAndWriteNavigationResponse)
+ * — which differ in how they obtain their payloads but not in what must
+ * happen to them.
+ *
+ * Returns the entries the fulfilling payload's write produced content into
+ * (so the streaming caller can keep updating their LRU sizes as bytes
+ * arrive), or null if nothing entered the cache.
+ */ function writeResponsePayloadsIntoCache(now, // The stage we expect the request to reach. We use it to pick which payload
+// fulfills the spawned entries. It's also the stage a live render's full
+// payload reached, since the response doesn't say.
+expectedStage, fullPayload, // The response's shell payload: null (the response carries no shell),
+// `fullPayload` itself (the shell IS the full response), or a distinct
+// stage decode truncated at the shell byte boundary.
+shellPayload, // The response's `u` as of the end of the prefetch stage. Only the full
+// payload's write uses it. See writeServerResponseIntoCache.
+prefetchStageNeedsRuntimeRequest, // The next five are threaded through to every write; see
+// writeServerResponseIntoCache for their meaning.
+baseTree, predictedFrom, renderedPathname, renderedSearch, buildId, // Response-level staleness of the full payload. The shell payload's own
+// staleness is read off the shell decode below (a shell payload is always
+// fully buffered).
+staleAt, // Whether anything in the full payload is not fully resolved (dynamic or
+// runtime holes, anything suspended). Shell payload writes don't use it,
+// because a shell is always partial. (Per-segment payloads say which nodes
+// are partial, and ignore this value.)
+isFullResponsePartial, metadataVaryPath, // The pending entries this response fulfills. Null when the caller owns
+// none (the embedded runtime prefetch stream), in which case every write
+// is a detached upsert.
+spawnedEntries, // The response's size in bytes, distributed across the entries the
+// fulfilling payload's write produced; null when unknown (streamed legacy
+// full responses — the caller sizes those incrementally as bytes
+// arrive instead).
+responseByteLength, // The map the work that spawned this response's request is bound to. See
+// writeServerResponseIntoCache.
+map) {
+    // The stage the full payload reached. A static prerender (the payload has
+    // `u`) renders through the navigation stage. A live render reaches the
+    // stage it was asked for.
+    const fullStage = fullPayload.u !== undefined ? _types.AppStage.Navigation : expectedStage;
+    let fulfilledEntries;
+    if (shellPayload === null) {
+        if (expectedStage === _types.AppStage.Shell) {
+            // We asked for a shell, but got a response without one. Either it
+            // didn't list where its stages end (a bug in Next.js), or the shell
+            // prefix couldn't be decoded. The full payload is still useful, so we
+            // write it, but we reject the spawned entries so the task isn't stuck
+            // waiting on them. They're keyed where a shell goes, so the full
+            // payload can't fulfill them. They back off like any other failed
+            // request. (After a static shell request, the scheduler skips a
+            // rejected segment instead of sending a runtime request. See the
+            // Rejected case in pingSegmentBundle.)
+            writeServerResponseIntoCache(now, fullStage, fullPayload, prefetchStageNeedsRuntimeRequest, baseTree, predictedFrom, renderedPathname, renderedSearch, buildId, staleAt, isFullResponsePartial, metadataVaryPath, null, map);
+            if (spawnedEntries !== null) {
+                rejectSegmentEntriesIfStillPending(spawnedEntries, now + REJECTION_BACKOFF_MS);
+            }
+            return null;
+        }
+        // The response has no shell, and we didn't ask for one. The full payload
+        // fulfills the spawned entries.
+        fulfilledEntries = writeServerResponseIntoCache(now, fullStage, fullPayload, prefetchStageNeedsRuntimeRequest, baseTree, predictedFrom, renderedPathname, renderedSearch, buildId, staleAt, isFullResponsePartial, metadataVaryPath, spawnedEntries, map);
+    } else if (shellPayload === fullPayload) {
+        // The shell is the whole response, so the page has nothing past its
+        // shell. We write it once, as the full payload, and it fulfills the
+        // spawned entries. Writing it as the full payload also means it's keyed
+        // by the params the server said it depends on. The fact that there's no
+        // separate shell isn't enough reason to store it in the shell slot (see
+        // writeSegmentDataIntoCache).
+        fulfilledEntries = writeServerResponseIntoCache(now, fullStage, fullPayload, prefetchStageNeedsRuntimeRequest, baseTree, predictedFrom, renderedPathname, renderedSearch, buildId, staleAt, isFullResponsePartial, metadataVaryPath, spawnedEntries, map);
+    } else {
+        // The shell is a strict prefix of the response. Write both payloads.
+        // The one that matches the stage the spawned entries asked for fulfills
+        // them, and the other is just upserted. If we fulfilled a shell entry
+        // with the full payload, we'd store content that doesn't match the
+        // entry's shell vary path. Every later read at that key would get the
+        // wrong content, and so could a navigation that's already rendering the
+        // pending entry.
+        //
+        // The full payload is written first, so the shell write's precedence
+        // checks and shadow eviction compare against the fresh concrete entry
+        // rather than whatever stale entry preceded it. (Fulfillment pings only
+        // enqueue scheduler work that runs after this synchronous block.)
+        const fullFulfilledEntries = writeServerResponseIntoCache(now, fullStage, fullPayload, prefetchStageNeedsRuntimeRequest, baseTree, predictedFrom, renderedPathname, renderedSearch, buildId, staleAt, isFullResponsePartial, metadataVaryPath, expectedStage === _types.AppStage.Shell ? null : spawnedEntries, map);
+        const shellFulfilledEntries = writeServerResponseIntoCache(now, _types.AppStage.Shell, shellPayload, undefined, baseTree, predictedFrom, renderedPathname, renderedSearch, buildId, // The shell payload carries its own staleness, independent of the
+        // full payload's. Shell decodes are fully buffered, so it's read
+        // synchronously; when absent (per-segment responses carry staleTime
+        // per node instead) this falls back to the same static stale time the
+        // per-segment writes use as their response-level fallback.
+        readFulfilledStaleAt(now, shellPayload.s), // A shell payload is a strict subset of the full response, so it does
+        // not represent the entire UI of the target page — it's partial
+        // by construction.
+        true, metadataVaryPath, expectedStage === _types.AppStage.Shell ? spawnedEntries : null, map);
+        fulfilledEntries = expectedStage === _types.AppStage.Shell ? shellFulfilledEntries : fullFulfilledEntries;
+    }
+    // Entries created by a detached write aren't sized: one wire response is
+    // only charged to the LRU once, to the entries it fulfilled.
+    if (responseByteLength !== null && fulfilledEntries !== null && fulfilledEntries.length > 0) {
+        const averageSize = responseByteLength / fulfilledEntries.length;
+        for (const entry of fulfilledEntries){
+            (0, _cachemap.setSizeInCacheMap)(entry, averageSize);
+        }
+    }
+    return fulfilledEntries;
+}
+function getStaticRequestCompleteness(rootTree) {
+    if (!process.env.__NEXT_CACHE_COMPONENTS) {
+        return _types.Completeness.FullyComplete;
+    }
+    if ((rootTree.prefetchHints & _approutertypes.PrefetchHint.SubtreeHasPartialPrefetching) === 0) {
+        return _types.Completeness.NeedsRuntime;
+    }
+    return _types.Completeness.CacheComplete;
+}
+/**
+ * Writes a decoded server response into the segment cache: decodes the
+ * response's transport tree into a RouteTree — overlaid on `baseTree` when
+ * the response is an overlay over existing client state, root-anchored when
+ * it covers its own spine (per-segment prefetch payloads) — then writes
+ * every rendered segment, plus the head, into the cache. Fulfills the
+ * entries in `spawnedEntries` that the response covers; rejects the rest, so
+ * a task blocked on them isn't stranded. Returns the entries the write
+ * produced content into — fulfilled spawned entries plus installed detached
+ * upserts — for LRU size accounting, or null if nothing entered the cache.
+ *
+ * Serves every response kind: live-render prefetch responses (runtime
+ * prefetches, and legacy full and loading-boundary prefetches outside
+ * Partial Prefetching), prerender stage decodes (shell-stage
+ * extraction, cached navigations, the initial payload), embedded runtime
+ * prefetch streams, and the payloads of per-segment prefetch responses.
+ */ function writeServerResponseIntoCache(now, // The stage the payload reached: Navigation for a static full payload,
+// Shell for a shell payload. A live render's response doesn't say what
+// stage it reached, so for its full payload this is the stage we expected
+// the request to reach. It's the only input here that doesn't come from
+// the response.
+stage, // The decoded response payload to write. For a per-segment prefetch
+// response this is one of its payloads: the full response, or the
+// truncated shell decode.
+response, // The response's `u` as of the end of the prefetch stage, if the response
+// lists where that is (see the `a` field). Undefined otherwise.
+prefetchStageNeedsRuntimeRequest, // The base router state the response overlays. Null when the response's
+// tree is root-anchored (per-segment prefetch payloads).
+baseTree, // Non-null when `baseTree` was predicted: the node in the known route tree
+// whose pattern it was predicted from (see matchKnownRoute). The
+// prediction assumes the URL's rewrite (if any) behaves statically; if the
+// server's rendered tree diverges from the base, that prediction failed —
+// the rewrite behaves dynamically, so the params baked into the request
+// are wrong. The node is marked so the shape is never predicted again, and
+// the entries that could not be fulfilled are rejected with immediate
+// expiration so the task retries right away — against the server-resolved
+// route this time. The response data is still written into the cache: it's
+// real data keyed by what the server actually rendered, useful regardless
+// of whether the prediction matched.
+predictedFrom, // The pathname the response was rendered for, used to resolve dynamic
+// segments the server sent without a param value (`k: null`). Null for
+// responses that always carry concrete values (navigation responses).
+renderedPathname, renderedSearch, buildId, // Response-level staleness; a segment (or the head) with its own
+// staleTime overrides it.
+staleAt, // Whether anything in the response is not fully resolved: dynamic holes, runtime holes, anything suspended.
+// Threaded into the decode, where each segment's (and the head's)
+// partiality is resolved from it and the wire form (see
+// createNavigationSeed). Per-segment prefetch responses encode
+// partiality per node, so their writes pass the conservative value
+// (true), which is never read.
+isResponsePartial, // Where to key the head; see createNavigationSeed.
+metadataVaryPath, spawnedEntries, // The map the work that spawned this response's request is bound to: the
+// spawning task's `PrefetchTask.segmentCacheMap` for prefetches, the
+// navigation's map for navigation-side writes. Binding the write to the
+// requesting work means a response that lands after a testing-lock scope
+// boundary still writes into the map its entries live in.
+map) {
+    // Which layer owns the buildId check differs by flow. The route and
+    // segment fetch layers check it themselves (see fetchRouteOnCacheMiss and
+    // fetchAndWritePerSegmentPrefetchResponse) because they need the early-out
+    // before side effects this layer can't undo — starting the fallback-retry
+    // loop, writing the second (shell) payload — and then pass no buildId
+    // here. This check owns it for the flows that don't: live-render prefetch
+    // responses and complete prerenders written from navigations, which pass
+    // their buildId through.
+    if (buildId && buildId !== (0, _navigationbuildid.getNavigationBuildId)()) {
+        // The server build does not match the client. Treat as a 404. During
+        // an actual navigation, the router will trigger an MPA navigation.
+        if (spawnedEntries !== null) {
+            rejectSegmentEntriesIfStillPending(spawnedEntries, now + REJECTION_BACKOFF_MS);
+        }
+        return null;
+    }
+    const transportData = response.t;
+    if (transportData === undefined) {
+        // The response carries no tree. Settle anything we own so a task blocked
+        // on it isn't stranded.
+        if (spawnedEntries !== null) {
+            rejectSegmentEntriesIfStillPending(spawnedEntries, now + REJECTION_BACKOFF_MS);
+        }
+        return null;
+    }
+    const navigationSeed = (0, _decodeserverresponse.createNavigationSeed)(now, baseTree, transportData, // Root params are emitted once at the top level of the response; the
+    // decode unions them into the head's and each segment's own set. For
+    // per-segment prefetch responses this must be read from the payload
+    // being written: a truncated shell decode rewinds the response's
+    // late-resolving values to the shell stage.
+    response.r ?? null, // The decode resolves each segment's partiality from this and the wire:
+    // boolean-form nodes resolve to this response-level value; staged
+    // (promise-form) nodes encode partiality per node and ignore it.
+    isResponsePartial, renderedPathname, renderedSearch, metadataVaryPath, // Only navigations consume the seed's dynamicStaleAt; cache writes pass
+    // unknown to use the default.
+    _bfcache.UnknownDynamicStaleTime);
+    const treeDivergedFromPrediction = predictedFrom !== null && navigationSeed.treeDivergedFromBase;
+    if (treeDivergedFromPrediction) {
+        predictedFrom.hasDynamicRewrite = true;
+    }
+    // Only static (per-segment) responses can be ISR fallbacks (`f`).
+    const isUpgradeableISRFallback = response.f === true;
+    // The payload's completeness, which every segment that's still partial
+    // records. With Cache Components, a live render (no `u`) has everything
+    // except dynamic holes, which prefetches never fill. A static prerender
+    // records what a static request returns. If that's cache complete, `u`
+    // says how far: we record the payload at the deepest stage that didn't
+    // read runtime data. We check the payload's own stage first, then the
+    // prefetch stage. If neither works, it needs a runtime request.
+    let payloadStage = stage;
+    let payloadCompleteness;
+    if (process.env.__NEXT_CACHE_COMPONENTS && response.u === undefined) {
+        payloadCompleteness = _types.Completeness.CacheComplete;
+    } else {
+        payloadCompleteness = getStaticRequestCompleteness(navigationSeed.root.tree);
+        // `u` comes from this payload's own decode, so a shell decode doesn't
+        // count a runtime data access after the shell. A rejected row counts as
+        // true, the same way the server reads it.
+        const payloadReadRuntimeData = response.u !== undefined && (0, _rsctransport.readFulfilledValue)(response.u, false, /* rejectedValue */ true) === true;
+        if (payloadCompleteness === _types.Completeness.CacheComplete && payloadReadRuntimeData) {
+            // If we couldn't cut out the prefetch stage, we go by the full payload.
+            const prefetchStageReadRuntimeData = prefetchStageNeedsRuntimeRequest === undefined || (0, _rsctransport.readFulfilledValue)(prefetchStageNeedsRuntimeRequest, false, /* rejectedValue */ true) === true;
+            if (!prefetchStageReadRuntimeData) {
+                // The payload has content past the prefetch stage, but we record it
+                // as the prefetch stage anyway. That way a link that only needs the
+                // prefetch stage stops here, and a link that needs more sends a
+                // runtime request.
+                payloadStage = _types.AppStage.Prefetch;
+            } else {
+                payloadCompleteness = _types.Completeness.NeedsRuntime;
+            }
+        }
+    }
+    const routeTree = navigationSeed.root.tree;
+    // The route tree carries the render output of every segment the response
+    // included, so a single traversal from the root writes all of it into
+    // the cache.
+    const writtenEntries = [];
+    writeTreeDataIntoCache(now, map, payloadStage, payloadCompleteness, response.u, routeTree, staleAt, spawnedEntries, isUpgradeableISRFallback, writtenEntries);
+    const metadataTree = navigationSeed.root.head;
+    const headData = metadataTree.data;
+    if (headData !== null && headData.rsc !== null) {
+        // The head follows the same stale-time rules as a segment.
+        const headStaleAt = headData.staleTimeSeconds !== null ? now + getStaleTimeMs(headData.staleTimeSeconds) : staleAt;
+        const writtenHeadEntry = writeSegmentDataIntoCache(now, map, payloadStage, payloadCompleteness, response.u, headData.rsc, // The decode already resolved the head's partiality from the wire
+        // form and the response-level value — see the head read in
+        // createNavigationSeed.
+        headData.isPartial, headStaleAt, headData.varyParams, metadataTree, spawnedEntries, isUpgradeableISRFallback);
+        if (writtenHeadEntry !== null) {
+            writtenEntries.push(writtenHeadEntry);
+        }
+    }
+    // Any entry that's still pending wasn't in the response. Mark them as
+    // rejected so a task blocked on them isn't stranded, and so we don't fetch
+    // them again right away.
+    if (spawnedEntries !== null) {
+        rejectSegmentEntriesIfStillPending(spawnedEntries, // When the response diverged from the prediction, the leftover entries
+        // can never be fulfilled — their keys were derived from the wrong
+        // tree. Reject with an immediate expiration instead of the usual
+        // backoff so the task retries right away. The prediction was disabled
+        // above, so the retry resolves the route on the server instead of
+        // predicting it again.
+        treeDivergedFromPrediction ? -1 : now + REJECTION_BACKOFF_MS);
+    }
+    return writtenEntries.length > 0 ? writtenEntries : null;
+}
+function writeTreeDataIntoCache(now, map, stage, payloadCompleteness, needsRuntimeRequest, tree, staleAt, spawnedEntries, isUpgradeableISRFallback, // Accumulates the entries the walk wrote content into (fulfilled spawned
+// entries and installed detached upserts), for LRU size accounting.
+writtenEntries) {
+    // Writes the render output embedded in the route tree into the
+    // prefetch cache.
+    const data = tree.data;
+    if (data !== null && data.rsc !== null) {
+        // A segment carries its own staleTime only in per-segment prefetch
+        // responses; everywhere else the response-level staleness governs.
+        const entryStaleAt = data.staleTimeSeconds !== null ? now + getStaleTimeMs(data.staleTimeSeconds) : staleAt;
+        const writtenEntry = writeSegmentDataIntoCache(now, map, stage, payloadCompleteness, needsRuntimeRequest, data.rsc, data.isPartial, entryStaleAt, data.varyParams, tree, spawnedEntries, isUpgradeableISRFallback);
+        if (writtenEntry !== null) {
+            writtenEntries.push(writtenEntry);
+        }
+    } else {
+    // Either the response carried no information for this segment (no data
+    // object — e.g. the identity spine of a per-segment prefetch response,
+    // or a slot reused from the base tree), or it acknowledged the position
+    // without rendering it (a data object with a null rsc — an intermediate
+    // position on the path to a rendered subtree). Nothing to write either
+    // way, but the children may have output, so keep descending.
+    }
+    // Recursively write the child data into the cache.
+    const slots = tree.slots;
+    if (slots !== null) {
+        for (const childTree of slots.values()){
+            writeTreeDataIntoCache(now, map, stage, payloadCompleteness, needsRuntimeRequest, childTree, staleAt, spawnedEntries, isUpgradeableISRFallback, writtenEntries);
+        }
+    }
+}
+/**
+ * Writes one segment's render output into the cache: fulfills the entry at
+ * the same tree position if this task owns one, otherwise creates one (or
+ * upserts a detached one). Shared by every response kind. A partial segment
+ * records the payload's stage and completeness; a segment with no holes is
+ * fully complete — see `recordedStage` below.
+ *
+ * Returns the entry this write produced content into — the fulfilled spawned
+ * entry, or the detached entry the upsert installed — so the caller can
+ * charge the response's size to it. Null when nothing entered the cache (the
+ * upsert declined a detached candidate).
+ */ function writeSegmentDataIntoCache(now, map, // The stage the payload reached (see writeServerResponseIntoCache). The
+// entry is keyed by it.
+stage, // The payload's completeness (see writeServerResponseIntoCache).
+payloadCompleteness, // The payload's `u`. If it's there, the payload is a static prerender, so
+// its key leaves out search params when the server doesn't report vary
+// params.
+needsRuntimeRequest, rsc, isPartial, staleAt, segmentVaryParams, tree, spawnedEntries, // Whether the response is an upgradeable fallback shell. Always false for
+// live-render responses — they are never ISR fallbacks.
+isUpgradeableISRFallback) {
+    // A segment with no holes is fully complete: a navigation doesn't need to
+    // request anything else for it, and there are no later stages to fetch,
+    // whatever stage the payload reached. We still key it by the payload's
+    // stage.
+    const recordedCompleteness = isPartial ? payloadCompleteness : _types.Completeness.FullyComplete;
+    const recordedStage = recordedCompleteness === _types.Completeness.FullyComplete ? _types.AppStage.Navigation : stage;
+    // Decide whether to re-key the entry under a more generic vary path based on
+    // which params the segment actually depends on.
+    //
+    // Key the entry by the params the server said this segment depends on. The
+    // point of the shell is to reuse one copy for every param value, but we can
+    // only do that if we know the content doesn't depend on those params, and
+    // the server's report is how we know.
+    //
+    // Without that report, assume every param varies — a response without a
+    // shell/full split is also what a page fully prerendered at concrete
+    // params looks like, and keying that at the shell path would serve one
+    // slug's content to every sibling. The exception is a shell variant,
+    // which reduces param-dependent content to param fallbacks, so it really
+    // is good for any value of them (its request path below IS the shell
+    // vary path).
+    let fulfilledVaryPath = null;
+    // The dependency source the entry records, so a navigation that renders
+    // its content can tell which params that content read. It is the same
+    // evidence the key derivation below trusts, under the same condition, with
+    // the same correction; otherwise null, and consumers assume every param.
+    let recordedVaryParams = null;
+    if (process.env.__NEXT_VARY_PARAMS && segmentVaryParams !== null) {
+        // Read the reported set now, when the key is chosen. The payload is fully
+        // buffered by the time it's written, so the source has settled; a read of
+        // null means the report is unavailable and every param varies.
+        let varyParams = (0, _varyparamsdecoding.readVaryParams)(segmentVaryParams);
+        if (varyParams !== null) {
+            if (stage === _types.AppStage.Shell && needsRuntimeRequest === undefined && varyParams.has(_varyparamsdecoding.SEARCH_PARAMS_VARY_ID)) {
+                // SPECIAL CASE: for a runtime shell payload, we ignore the search
+                // params in the server's vary params, so the key uses a fallback for
+                // search. This is only here because of a known compromise in how the
+                // server reports search params. Accessing `searchParams` counts as a
+                // dependency as soon as it happens, even if the render suspends there
+                // and the shell only has the fallback. So the page and head of a
+                // shell render report search params, even though the shell has no
+                // content that depends on them.
+                // If we trusted that, we'd key the shell at a specific search value,
+                // and shell reads (which use a fallback for every non-root param, see
+                // getShellSegmentVaryPath) would never find it. A runtime shell
+                // always reduces search-dependent content to fallbacks, so its key
+                // shouldn't vary on search. We still use the rest of the report.
+                //
+                // Nothing else should rely on this. For every other payload, and
+                // every other param, we use what the server reports.
+                //
+                // TODO: Reconsider special-casing this on the server instead: don't
+                // report a param access that never resolved past the fallback cut in
+                // the emitted stage. A shell payload's evidence would then be
+                // accurate, and this branch could be deleted.
+                varyParams = new Set(varyParams);
+                varyParams.delete(_varyparamsdecoding.SEARCH_PARAMS_VARY_ID);
+                recordedVaryParams = (0, _varyparamsdecoding.createVaryParams)(varyParams);
+            } else {
+                recordedVaryParams = segmentVaryParams;
+            }
+            fulfilledVaryPath = (0, _varypath.getFulfilledSegmentVaryPath)(tree.varyPath, varyParams);
+        }
+    }
+    // The canonical path to (re-)key the entry at. When the derivation above
+    // produced a path, use that; otherwise fall back to the payload's own
+    // keying (this is load-bearing for entries spawned as revalidations:
+    // without the re-key they'd stay in their Revalidation slot forever,
+    // invisible to canonical reads, and the partial entry that prompted the
+    // revalidation would keep serving navigations). A static prerender never
+    // depends on search params, and a live render is keyed by its concrete
+    // values.
+    let canonicalVaryPath;
+    if (fulfilledVaryPath !== null) {
+        canonicalVaryPath = fulfilledVaryPath;
+    } else if (needsRuntimeRequest !== undefined) {
+        canonicalVaryPath = (0, _varypath.getStaticSegmentVaryPathForRequest)(stage, tree);
+    } else {
+        canonicalVaryPath = (0, _varypath.getSegmentVaryPathForRequest)(stage, tree);
+    }
+    // We should only write into cache entries that are owned by us. Or create
+    // a new one and write into that. We must never write over an entry that was
+    // created by a different task, because that causes data races.
+    //
+    // The status check matters for the fallback-retry loop, which re-writes a
+    // response over entries the initial fetch already settled: those writes
+    // must fall through to the detached path below.
+    const ownedEntry = spawnedEntries !== null ? spawnedEntries.get(tree.requestKey) : undefined;
+    const isOwned = ownedEntry !== undefined && ownedEntry.status === _cachemap.EntryStatus.Pending;
+    let fulfilledEntry;
+    if (isOwned) {
+        // We own this entry — fulfill it directly.
+        fulfilledEntry = fulfillSegmentCacheEntry(ownedEntry, rsc, staleAt, recordedVaryParams, isUpgradeableISRFallback, recordedStage, recordedCompleteness);
+    } else {
+        // We don't own an entry for this segment. Create a detached one and
+        // attempt to insert it at the canonical path.
+        fulfilledEntry = fulfillSegmentCacheEntry(upgradeToPendingSegment(createDetachedSegmentCacheEntry(now), recordedStage, recordedCompleteness), rsc, staleAt, recordedVaryParams, isUpgradeableISRFallback, recordedStage, recordedCompleteness);
+    }
+    // Insert through the upsert so the usual precedence rules apply — an
+    // existing entry with more complete content is never downgraded, and a
+    // shadowed Empty/Pending entry's blocked tasks are pinged. (In the
+    // common case the slot already holds the entry we just fulfilled, which
+    // the upsert replaces in place; but the re-key is load-bearing for
+    // entries whose spawn path differs from the canonical path — e.g.
+    // spawned revalidations, which would otherwise stay in their
+    // Revalidation slot forever, invisible to canonical reads, while the
+    // partial entry that prompted the revalidation kept serving
+    // navigations.)
+    //
+    // The concrete lookup path (tree.varyPath) is passed so that when the
+    // canonical path is more generic, any stale settled entry — or unclaimed
+    // Empty placeholder — at a more specific path that would shadow the
+    // fulfilled entry is evicted. Without this, a shadowed re-keyed entry is
+    // unreachable at the concrete read path: the scheduler would keep
+    // re-reading the stale entry and, for a revalidation, respawn it
+    // forever. See evictShadowingSegmentEntries.
+    const installedEntry = upsertSegmentEntry(now, map, canonicalVaryPath, fulfilledEntry, tree.varyPath);
+    if (installedEntry === null && !isOwned) {
+        // The upsert declined the detached candidate (an existing entry took
+        // precedence, or the candidate was already expired), so no cache slot
+        // holds this write's content — nothing for the caller to charge to
+        // the LRU. (An owned entry is returned regardless: it was fulfilled
+        // above and stays live for waiters that hold it, whether or not the
+        // re-key installed it.)
+        return null;
+    }
+    return fulfilledEntry;
+}
+async function fetchPrefetchResponse(url, headers) {
+    const fetchPriority = 'low';
+    const response = await (0, _fetchserverresponse.createFetch)(url, headers, fetchPriority);
+    if (!response.ok) {
+        return null;
+    }
+    // Check the content type
+    if (isOutputExportMode) {
+    // In output: "export" mode, we relaxed about the content type, since it's
+    // not Next.js that's serving the response. If the status is OK, assume the
+    // response is valid. If it's not a valid response, the Flight client won't
+    // be able to decode it, and we'll treat it as a miss.
+    } else {
+        const contentType = response.headers.get('content-type');
+        const isFlightResponse = contentType && contentType.startsWith(_approuterheaders.RSC_CONTENT_TYPE_HEADER);
+        if (!isFlightResponse) {
+            return null;
+        }
+    }
+    return response;
+}
+/**
+ * Whether the response was served from the per-segment-capable static
+ * prerender, rather than the old prefetching flow. If this fails, it implies
+ * that PPR is disabled on the route.
+ */ function wasServedFromPerSegmentCache(response) {
+    return response.headers.get(_approuterheaders.NEXT_DID_POSTPONE_HEADER) === '2' || // In output: "export" mode, we can't rely on response headers. But if we
+    // receive a well-formed response, we can assume it's a static response,
+    // because all data is static in this mode.
+    isOutputExportMode;
+}
+async function bufferPrefetchResponseBody(body) {
+    // Read the response from the network.
+    const reader = body.getReader();
+    const chunks = [];
+    let size = 0;
+    while(true){
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        size += value.byteLength;
+    }
+    // Concatenate into a single chunk so that Flight's processBinaryChunk
+    // processes all rows synchronously in one call. Multiple chunks would not
+    // be sufficient: even though reader.read() resolves as a microtask for
+    // already-enqueued data, the `await` continuation from
+    // createFromReadableStream can interleave between chunks. If the root
+    // model row isn't the first row (e.g. outlined values come first), the
+    // PromiseResolveThenableJob from `await` can cause the root to initialize
+    // eagerly, scheduling the continuation before remaining chunks (including
+    // promise value rows) are processed. A single chunk avoids this.
+    if (chunks.length === 1) {
+        return chunks[0];
+    } else if (chunks.length > 1) {
+        const buffer = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks){
+            buffer.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return buffer;
+    } else {
+        return new Uint8Array(0);
+    }
+}
+/**
+ * Creates a streaming (non-buffered) prefetch response stream for legacy
+ * full prefetches. These are essentially dynamic responses that get stored in the
+ * prefetch cache — they don't carry vary params or other cache metadata that
+ * requires synchronous thenable resolution, so there's no need to buffer them.
+ * They should continue to stream so consumers can process data as it arrives.
+ */ function createIncrementalPrefetchResponseStream(originalFlightStream, onStreamClose, onChunk) {
+    // Each chunk is passed to the caller along with the total byte length so
+    // far, so it can incrementally update the size of the cache entry in the LRU.
+    let totalByteLength = 0;
+    const reader = originalFlightStream.getReader();
+    return new ReadableStream({
+        async pull (controller) {
+            while(true){
+                const { done, value } = await reader.read();
+                if (!done) {
+                    // Pass to the target stream and keep consuming the Flight response
+                    // from the server.
+                    controller.enqueue(value);
+                    totalByteLength += value.byteLength;
+                    onChunk(value, totalByteLength);
+                    continue;
+                }
+                controller.close();
+                onStreamClose();
+                return;
+            }
+        }
+    });
+}
+function addSegmentPathToUrlInOutputExportMode(url, segmentPath) {
+    if (isOutputExportMode) {
+        // In output: "export" mode, we cannot use a header to encode the segment
+        // path. Instead, we append it to the end of the pathname.
+        const staticUrl = new URL(url);
+        const routeDir = staticUrl.pathname.endsWith('/') ? staticUrl.pathname.slice(0, -1) : staticUrl.pathname;
+        const staticExportFilename = (0, _segmentvalueencoding.convertSegmentPathToStaticExportFilename)(segmentPath);
+        staticUrl.pathname = `${routeDir}/${staticExportFilename}`;
+        return staticUrl;
+    }
+    return url;
+}
+function getStaleAtFromHeader(now, response) {
+    const staleTimeSeconds = parseInt(response.headers.get(_approuterheaders.NEXT_ROUTER_STALE_TIME_HEADER) ?? '', 10);
+    const staleTimeMs = !isNaN(staleTimeSeconds) ? getStaleTimeMs(staleTimeSeconds) : _navigatereducer.STATIC_STALETIME_MS;
+    return now + staleTimeMs;
+}
+async function resolveStaleAt(now, staleTimeIterable, response) {
+    if (staleTimeIterable !== undefined) {
+        // Iterate the async iterable and take the last yielded value. The server
+        // yields updated staleTime values during the render; the last one is the
+        // final staleTime.
+        let staleTimeSeconds;
+        for await (const value of staleTimeIterable){
+            staleTimeSeconds = value;
+        }
+        if (staleTimeSeconds !== undefined) {
+            const staleTimeMs = isNaN(staleTimeSeconds) ? _navigatereducer.STATIC_STALETIME_MS : getStaleTimeMs(staleTimeSeconds);
+            return now + staleTimeMs;
+        }
+    }
+    if (response !== undefined) {
+        return getStaleAtFromHeader(now, response);
+    }
+    return now + _navigatereducer.STATIC_STALETIME_MS;
+}
+async function bufferAndWriteNavigationResponse(now, response, // Whether the response is partial. With Cached Navigations, a response that
+// isn't partial is a complete prerender, which is itself a prefetch response.
+// TODO: Temporary. Navigations read this from the response's partial marker,
+// and the initial payload infers it from `u`. Once the response says
+// directly whether it's a complete prerender, read that here instead.
+isResponsePartial, // The response's bytes, when they were kept, so a shell can be cut from
+// them. Null otherwise.
+responseChunks, baseTree, renderedSearch, // The map the work that spawned this response's request is bound to. See
+// writeServerResponseIntoCache.
+map) {
+    let prefetchResponse;
+    let shellResponse;
+    let prefetchStageNeedsRuntimeRequest = undefined;
+    let staleAt;
+    let isPartial;
+    if (response.p != null) {
+        const stripped = await (0, _fetchserverresponse.stripIsPartialByte)(response.p);
+        const buffer = await bufferPrefetchResponseBody(stripped.stream);
+        prefetchResponse = await (0, _fetchserverresponse.decodeBufferedResponse)(buffer, undefined);
+        isPartial = stripped.isPartial;
+        // The stream is fully buffered, so we can read its stale time and stage
+        // byte lengths synchronously. If we can't read the stage byte lengths (an
+        // aborted render errors them, and a cut-off stream leaves them pending),
+        // we treat it as having no shell, and still write the full payload.
+        staleAt = readFulfilledStaleAt(now, prefetchResponse.s);
+        const stageByteLengths = prefetchResponse.a !== undefined ? (0, _rsctransport.readFulfilledValue)(prefetchResponse.a, undefined) : undefined;
+        if (stageByteLengths === undefined) {
+            shellResponse = null;
+        } else if (stageByteLengths.length === 0) {
+            // The shell is the full response.
+            shellResponse = prefetchResponse;
+        } else {
+            shellResponse = await (0, _fetchserverresponse.decodeResponsePrefix)([
+                buffer
+            ], stageByteLengths[_types.AppStage.Shell], undefined);
+        }
+    } else if (process.env.__NEXT_CACHE_COMPONENTS && process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS && !isResponsePartial) {
+        prefetchResponse = response;
+        isPartial = false;
+        staleAt = await resolveStaleAt(now, response.s);
+        if (responseChunks !== null) {
+            shellResponse = await resolveStageResponse(responseChunks, response, _types.AppStage.Shell, undefined);
+            // Decode up to the end of the prefetch stage, just to read `u`. If the
+            // prefix can't be decoded, we only use the full payload's `u`.
+            const prefetchStageResponse = await resolveStageResponse(responseChunks, response, _types.AppStage.Prefetch, undefined);
+            prefetchStageNeedsRuntimeRequest = prefetchStageResponse?.u;
+        } else {
+            shellResponse = null;
+        }
+    } else {
+        return;
+    }
+    writeResponsePayloadsIntoCache(now, // Every prefetch response a navigation carries renders through the
+    // navigation stage.
+    _types.AppStage.Navigation, prefetchResponse, shellResponse, prefetchStageNeedsRuntimeRequest, baseTree, // The base tree is the navigation's current tree, not a prediction;
+    // divergence from it carries no signal.
+    null, // Navigation responses always include the param values in the tree, so
+    // there's no pathname to parse them from (nor a need to).
+    null, renderedSearch, // A navigation to a different build is an MPA navigation, so there's no
+    // build to check.
+    undefined, staleAt, isPartial, null, // This flow owns no pending entries; every write is a detached upsert.
+    null, // Detached writes aren't sized; see writeResponsePayloadsIntoCache.
+    null, map);
+}
+/**
+ * Returns a prerender response as it was at the end of the given stage.
+ *
+ * - If the response has no `a`, it wasn't staged, so we can't cut out the
+ *   stage. Returns null.
+ * - If `a` doesn't list the stage, the stage ends at the end of the response.
+ *   Returns `flightResponse` itself (callers compare by reference).
+ * - Otherwise, decodes the response's bytes up to the stage's offset (see
+ *   `decodeResponsePrefix`).
+ */ async function resolveStageResponse(chunks, flightResponse, stage, headers) {
+    if (flightResponse.a === undefined) {
+        // The render wasn't staged.
+        return null;
+    }
+    const stageByteLengths = await flightResponse.a;
+    const stageByteLength = stageByteLengths[stage];
+    if (stageByteLength === undefined) {
+        // The stage is the whole response. Return the response itself instead of
+        // null, so callers can tell this apart from "the stage can't be cut".
+        // They check by reference. The per-segment prefetch fetch does the same
+        // (see fetchAndWritePerSegmentPrefetchResponse).
+        return flightResponse;
+    }
+    return (0, _fetchserverresponse.decodeResponsePrefix)(chunks, stageByteLength, headers);
+}
+
+if ((typeof exports.default === 'function' || (typeof exports.default === 'object' && exports.default !== null)) && typeof exports.default.__esModule === 'undefined') {
+  Object.defineProperty(exports.default, '__esModule', { value: true });
+  Object.assign(exports.default, exports);
+  module.exports = exports.default;
+}
+
+//# sourceMappingURL=cache.js.map

@@ -1,0 +1,11 @@
+import React from 'react';
+import type { ImageProps } from '../shared/lib/get-img-props';
+import type { ImageLoaderProps } from '../shared/lib/image-config';
+export type { ImageLoaderProps };
+export type ImageLoader = (p: ImageLoaderProps) => string;
+/**
+ * The `Image` component is used to optimize images.
+ *
+ * Read more: [Next.js docs: `Image`](https://nextjs.org/docs/app/api-reference/components/image)
+ */
+export declare const Image: React.ForwardRefExoticComponent<ImageProps & React.RefAttributes<HTMLImageElement | null>>;

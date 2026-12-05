@@ -1,0 +1,30 @@
+{
+  "name": "@next/safe-image-optimization-darwin-arm64",
+  "description": "The darwin-arm64 worker binary for @next/safe-image-optimization.",
+  "version": "0.0.5",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vercel-labs/next-safe-image-optimization.git"
+  },
+  "homepage": "https://github.com/vercel-labs/next-safe-image-optimization#readme",
+  "publishConfig": {
+    "access": "public",
+    "executableFiles": [
+      "safe-image-optimization-worker.darwin-arm64"
+    ]
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "safe-image-optimization-worker.darwin-arm64",
+    "THIRD-PARTY-NOTICES.txt"
+  ],
+  "preferUnplugged": true
+}
