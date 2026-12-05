@@ -201,3 +201,121 @@ class FakeAsr:
         # in-file, ordered contract a real adapter does.
         words = normalize_words(raw, duration_ms=duration_ms)
         return AsrResult(words=tuple(words), backend=self.name, model=self.model, language=language)
+
+
+# --- whisper.cpp (W2-A2) ------------------------------------------------------
+
+WHISPER_CPP_MODEL = "large-v3-turbo"
+WHISPER_CPP_LANGUAGE = "en"
+
+
+@dataclass(frozen=True, slots=True)
+class WhisperToken:
+    """One decoded whisper.cpp text token. Times are centiseconds from the file start."""
+
+    data: bytes  # raw token bytes: a multi-byte character can be split across tokens
+    t0: int
+    t1: int
+    p: float | None = None
+
+
+def words_from_tokens(segments: Sequence[Sequence[WhisperToken]]) -> list[RawWord]:
+    """Group whisper tokens into whole words (special tokens already removed).
+
+    A token with a leading space, or the first token of a segment, starts a
+    new word; any other token continues the word before it ("Hein" + "z" +
+    "?"). Bytes are joined before decoding so a split character survives.
+    A word runs from its first token's ``t0`` to its last token's ``t1``; its
+    probability is the lowest token probability.
+    """
+    out: list[RawWord] = []
+    for seg in segments:
+        word: list[WhisperToken] = []
+        for tok in seg:
+            if word and tok.data[:1] == b" ":
+                out.append(_word(word))
+                word = []
+            word.append(tok)
+        if word:
+            out.append(_word(word))
+    return out
+
+
+def _word(tokens: list[WhisperToken]) -> RawWord:
+    text = b"".join(t.data for t in tokens).decode("utf-8", errors="replace")
+    probs = [t.p for t in tokens if t.p is not None]
+    return RawWord(text=text, start_s=tokens[0].t0 / 100, end_s=tokens[-1].t1 / 100,
+                   prob=min(probs) if probs else None)
+
+
+class WhisperCppAsr:
+    """whisper.cpp ``large-v3-turbo`` on Metal through pywhispercpp. English only.
+
+    The model loads on first use and stays loaded; one transcription runs at a
+    time (a whisper context is not thread-safe). Token timestamps are on, and
+    words are built from tokens (:func:`words_from_tokens`), then cleaned by
+    :func:`normalize_words`.
+    """
+
+    name = "whisper.cpp"
+
+    def __init__(self, *, model: str = WHISPER_CPP_MODEL, threads: int = 8) -> None:
+        self.model = model
+        self.language = WHISPER_CPP_LANGUAGE
+        self._threads = threads
+        self._lock = threading.Lock()
+        self._model: object | None = None
+
+    def identity(self) -> dict[str, object]:
+        """What a cached transcript from this adapter depends on (docs/SPEC.md "Cache keys")."""
+        return {"backend": self.name, "model": self.model, "language": self.language}
+
+    def _load(self):  # noqa: ANN202 (pywhispercpp is untyped)
+        if self._model is None:
+            from pywhispercpp.model import Model
+
+            self._model = Model(self.model, redirect_whispercpp_logs_to=None, n_threads=self._threads,
+                                print_progress=False, print_realtime=False, token_timestamps=True,
+                                language=self.language, context_params={"use_gpu": True})
+        return self._model
+
+    def transcribe(
+        self,
+        wav_path: Path,
+        *,
+        duration_ms: int,
+        language: str | None = None,
+        cancel: threading.Event | None = None,
+    ) -> AsrResult:
+        if language not in (None, self.language):
+            raise AsrError(f"{self.name} adapter is English only, asked for {language!r}")
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("asr cancelled")
+        with self._lock:
+            try:
+                m = self._load()
+                m.transcribe(str(wav_path), abort_callback=(lambda: cancel.is_set()) if cancel else None)
+                segments = self._tokens(m)
+            except Exception as e:  # the binding raises plain exceptions; never confuse them with silence
+                raise AsrError(f"whisper.cpp failed: {type(e).__name__}: {e}") from e
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("asr cancelled")
+        words = normalize_words(words_from_tokens(segments), duration_ms=duration_ms)
+        return AsrResult(words=tuple(words), backend=self.name, model=self.model, language=self.language)
+
+    @staticmethod
+    def _tokens(m) -> list[list[WhisperToken]]:  # noqa: ANN001
+        import _pywhispercpp as pw
+
+        ctx = m._ctx
+        eot = pw.whisper_token_eot(ctx)
+        segments = []
+        for i in range(pw.whisper_full_n_segments(ctx)):
+            seg = []
+            for j in range(pw.whisper_full_n_tokens(ctx, i)):
+                d = pw.whisper_full_get_token_data(ctx, i, j)
+                if d.id >= eot:  # [_BEG_], [_TT_n], etc.
+                    continue
+                seg.append(WhisperToken(data=pw.whisper_token_to_bytes(ctx, d.id), t0=d.t0, t1=d.t1, p=float(d.p)))
+            segments.append(seg)
+        return segments
