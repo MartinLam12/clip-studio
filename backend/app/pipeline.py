@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from app import generations, jobs, media, proc
+from app.analysis.select import ASR_PAD_MS, merge_windows  # noqa: F401  (shared with auto mode)
 from app.caption_words import FailedWindow, Transcript, Window
 from app.files import fsync_dir, fsync_file, resolve_data_path, sha256_file, write_synced
 from app.fonts import SYSTEM_FONT, FontError, install_font
@@ -42,7 +43,6 @@ from app.models import Asset, Clip, Generation, Job, StreamerProfile, Vod, new_i
 from app.packager import PinnedFont, PinnedSource, package
 from app.worker import JobContext, JobError
 
-ASR_PAD_MS = 60_000
 SECTION_PAD_MS = 5_000
 WORDS_SCHEMA_VERSION = 1
 VIDEO_KINDS = ("source", "section")
@@ -52,21 +52,6 @@ NO_ASR_MESSAGE = "No ASR backend is set up yet (W2-A2), so there is no transcrip
 
 
 # --- transcription --------------------------------------------------------
-
-def merge_windows(intervals: list[tuple[int, int]], duration_ms: int | None, pad_ms: int = ASR_PAD_MS) -> list[tuple[int, int]]:
-    """±pad around each interval, clamped to the VOD, overlapping windows merged."""
-    hi = duration_ms if duration_ms else None
-    padded = sorted((max(0, a - pad_ms), min(hi, b + pad_ms) if hi else b + pad_ms) for a, b in intervals)
-    out: list[list[int]] = []
-    for a, b in padded:
-        if b <= a:
-            continue
-        if out and a <= out[-1][1]:
-            out[-1][1] = max(out[-1][1], b)
-        else:
-            out.append([a, b])
-    return [(a, b) for a, b in out]
-
 
 class Transcriber(Protocol):
     def identity(self) -> dict[str, Any]:
