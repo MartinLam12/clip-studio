@@ -136,6 +136,10 @@ def check_key(key: str | None) -> str:
 
 
 def _validate(session: Session, body: GenerationIn) -> tuple[media.TwitchVod, StreamerProfile | None]:
+    # No worker handles the ``analyze`` stage until W3-F1 adds app.analyze_stage;
+    # accepting auto mode before then would queue a job that fails as unknown_stage.
+    if body.mode == "auto":
+        raise RequestError(422, "mode_unavailable", "auto mode is not built yet (Week 3); use mode 'manual'")
     if body.import_path is not None:
         raise RequestError(422, "import_unavailable", "local imports are not supported yet; send a source_url")
     if body.source_url is None:

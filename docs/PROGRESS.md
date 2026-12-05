@@ -756,3 +756,16 @@ The profile setup page, the post tracker page, and the posts API they need. Comm
 - The values 700 ms pause, 150 ms lead and 300 ms tail are my choices; tune them on real VODs in Week 4.
 - Raid/BRB/no-content detection does not exist; only the `exclusions` hook does.
 - The real transcript (W2-A2) may punctuate differently, and sentence boundaries depend on the backend emitting punctuation.
+
+## 2026-12-05 FIX: failing test after partial W3-F1 commit
+
+### What changed
+- HEAD (6789a32, "autobuild: partial work before usage limit") started W3-F1 in `backend/app/generations.py` and removed the `mode_unavailable` guard. That made `test_rejected_requests_create_nothing[b1-mode_unavailable]` fail. Worse, an accepted auto request would queue an `analyze` job, and no stage handles it (`app/analyze_stage.py` doesn't exist), so the worker would fail it with `unknown_stage`.
+- Fix: put the auto-mode guard back at the top of `_validate`, with a comment saying W3-F1 removes it once the analyze stage exists. The partial W3-F1 helpers stay in place but can't be reached: `first_job`, `analysis_settings`, `WeightsIn`/override fields, `words_asset_ids()`, and `analysis_revision` on the generation.
+
+### Checks
+- Backend: 659 tests pass.
+- Review subagent: no defects in manual mode. Notes for W3-F1:
+  - The selection now starts with `words_asset_ids: None`, but `pipeline.py` still writes and reads the singular `words_asset_id`. Manual mode still works because both sides use the singular key. W3-F1 must move transcribe/package to the plural key (`generations.words_asset_ids()` reads both).
+  - `request_hash` hashes the full body, so the new `overrides` fields (null) change the hash for manual requests that sent `overrides`. Replaying such a request created before 6789a32 with the same Idempotency-Key now gets a 409. This only matters for an existing local DB. Not changed, because hashing with `exclude_none` would change every old hash.
+- W3-F1 is still unchecked; the next run should take it, remove the guard, and update the `b1-mode_unavailable` test case.
