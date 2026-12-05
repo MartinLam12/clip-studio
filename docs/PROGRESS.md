@@ -889,3 +889,36 @@ Backend picked by you: whisper.cpp large-v3-turbo on Metal via pywhispercpp 1.5.
 - DTW roughly triples timing agreement. Without it, the first word of a segment can start seconds early ("Heinz?" at 0.74 s instead of 8.36 s).
 - With DTW, starts lag WhisperX by a fairly steady ~100 ms. Subtracting a fixed offset would probably bring p90 under 300 ms. I did not tune that against the threshold; it is a possible follow-up if you want it.
 - WhisperX is itself an estimate, not ground truth.
+
+### What was built (steps 1-4, 6)
+- **`app/analysis/asr.py`**:
+  - `WhisperCppAsr` loads the model lazily, once, behind a lock, with Metal on and language fixed to `en`. It reads whisper.cpp's per-token data and groups tokens into whole words with `words_from_tokens`: a new word starts at a leading space or a new segment, and bytes are joined before decoding. Output goes through `normalize_words`. Binding errors become `AsrError`. Cancellation uses the abort callback.
+  - With DTW (the `LARGE_V3_TURBO` aheads preset, flash attention off), a word starts at its first token's `t_dtw` and ends where the next word starts.
+  - `identity()` = backend, model, language, dtw.
+  - `CLIPSTUDIO_ASR_DTW=0` turns DTW off.
+  - `drop_window_tail` is the 500 ms window-tail rule.
+- **`app/pipeline.py`**:
+  - `WindowsTranscriber` cuts each window to a 16 kHz mono WAV in the job tmp dir (ffmpeg argv), transcribes it alone, applies the tail rule (except at the VOD end) and moves the words to VOD time. A failed cut or ASR call fails only its window.
+  - A cut more than 1 s shorter than its window is a failure. Past the audio end, ffmpeg writes an empty WAV without an error, and T16 caught that being reported as confirmed silence.
+  - `Transcriber.transcribe` and `transcribe_windows` now take the VOD `duration_ms`.
+  - `default_transcriber()` (whisper.cpp) is the default for both the transcribe and analyze stages, shared so the model loads once.
+- **Highlight off by default.** DTW p90 is 326 ms, over the 300 ms rule (docs/SPEC.md Decisions, ASR). The new `captions.style.highlight_words` field: with it off, each 1-3 word line is one white event. The packager writes it from `CLIPSTUDIO_CAPTION_HIGHLIGHT` (default off). Specs without the field keep the highlight, so existing revisions render the same.
+- **Tests**: `tests/unit/test_whisper_cpp.py` covers grouping, DTW timing, split UTF-8, guards and the settings. `test_asr.py` covers the tail rule. `tests/integration/test_asr_windows_vod.py` is **T16**: real ffmpeg cuts, VOD-time words inside their window, a per-window failure, the tail at the VOD end, cancel. Caption and packager tests cover the highlight-off events and the setting. Test fakes now pass `NoAsr` explicitly, so no test loads a model. 733 backend tests pass.
+
+### Clip to watch (step 7)
+- `tmp/w2a2/clip/video.mp4` is the default, highlight off. `tmp/w2a2/clip_highlight/video.mp4` is the same clip with the highlight on, for judging word timing by eye.
+  - Source: VOD 2947333708, W1-X1 section 1, VOD 1:00:20-1:00:50.
+  - Built by `tmp/w2a2/render_clip.py`. It runs `WindowsTranscriber` on the full-VOD audio (window 0:59:20-1:01:50), then `package()`, then `render()`.
+  - Layout is safe fit, because no profile is confirmed yet (W2-P2).
+  - 51 words in the clip. Transcript: `tmp/w2a2/transcript.json`.
+- verify-render:
+  - Both clips and the three preset fixtures (with captions and hook, highlight off) are h264 + aac, 1080x1920, 30 fps, with frames = s × 30.
+  - Flash and beep at 2.000/2.00002 s and 4.500/4.50002 s.
+  - Looked at the 10/50/90% frames: `tmp/frames/w2a2_clip*/` and `tmp/frames/w2a2_fx/<preset>/`. No flat bars, the hook is fully visible, captions are readable and clear of the face, and stacked has no gap row.
+  - Gaps with no caption are expected: the clip at 27 s (nothing was transcribed from 18.8 to 29.5 s), and the stacked fixture at 5.0 s (its cut).
+
+### Uncertain
+- At the end of the clip, "ALL RIGHT." shows for only 160 ms. DTW also gave a zero-length duplicate "All right." just after it. Whisper repetitions like "Tweet is up." ×3 may be real speech or may be invented; check by ear.
+- The 1 s short-cut tolerance was not checked against a real ingested VOD (none in `data/`). If Twitch's listed duration runs more than 1 s past the audio, the last window fails with a warning.
+- Lines can span a sentence end ("IS UP. TWEET"). This is existing grouping behaviour, not changed here.
+- W2-A2 is not ticked; you tick it after watching.
