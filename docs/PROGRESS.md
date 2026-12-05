@@ -321,3 +321,60 @@ Ingest stage: a Twitch VOD URL becomes an audio asset, plus a chat asset when ch
   - The GraphQL chat endpoint is unofficial. Twitch's integrity checks may block it. In that case every VOD gets "chat unavailable", which T15 allows. W2-G will show which happens.
   - Media fragments come from Twitch's CDN hosts, not twitch.tv. The allowlist covers the source URL only.
   - Import-path ingest (component contract "URL or import path") is not built; this task covers only the URL. Nothing chains after ingest yet: queueing manual-mode jobs belongs to W2-M1.
+
+## 2026-12-04 W2-A1
+
+ASR interface, fake adapter and a benchmark of local backends. No backend is chosen; that is W2-A2 (`[needs-human]`).
+
+- **`app/analysis/asr.py`**: the `AsrBackend` protocol, `AsrResult`/`AsrWord` (file-relative ms; `words == ()` means confirmed silence, failure raises `AsrError`), `normalize_words` (every real adapter's raw output goes through it), and `FakeAsr`. Nothing is added to `pyproject.toml`.
+- **`scripts/experiments/asr_bench.py`**: `run` (one backend per throwaway `uv run --no-project --with <pkg>` env) and `compare` (RTF, WER and word-start agreement against a reference run).
+- **Tests**: `tests/unit/test_asr.py`, 22 cases including a Hypothesis property and a case built from shapes seen in the benchmark (whisper.cpp's empty token, hallucinated words piled at the window end). Full backend suite: 363 passed.
+- **Sample**: `tmp/asr_bench/sample_a.wav`, 120 s, 16 kHz mono, Lacy talking over game audio. It was cut from W1-X1 section audio by the earlier partial run; the exact offset was not recorded. Results: `tmp/asr_bench/results/*.json` (local only).
+- **Machine**: Apple Silicon Mac, Metal available, no NVIDIA GPU. So WhisperX only runs on CPU here.
+
+### Results (warm transcribe of 120 s; best of 2)
+
+| Run | Warm s | RTF | Est. ASR per VOD (40 min of windows) | Peak RSS MB | WER vs large-v3 | WER vs WhisperX | Word-start Δ vs WhisperX, median / p90 ms |
+|---|---|---|---|---|---|---|---|
+| whisper.cpp large-v3-turbo (pywhispercpp, Metal) | 5.6 | 0.047 | ~2 min | 1077 | 7.1 % | 5.5 % | 304 / 1073 |
+| mlx-whisper small | 2.8 | 0.024 | ~1 min | 1419 | 14.2 % | 11.6 % | 125 / 904 |
+| faster-whisper small.en (CPU int8) | 10.7 | 0.089 | ~4 min | 1992 | 13.0 % | 12.8 % | 105 / 469 |
+| WhisperX large-v3-turbo (CPU int8 + wav2vec2 align) | 23.6 | 0.197 | ~8 min | 2936 | 11.8 % | — | — |
+| mlx-whisper large-v3-turbo | 28.4 | 0.237 | ~9.5 min | 2457 | 8.3 % | 14.0 % | 107 / 479 |
+| faster-whisper large-v3-turbo (CPU int8) | 53.1 | 0.442 | ~18 min | 2212 | 11.2 % | 15.9 % | 104 / 505 |
+| mlx-whisper large-v3 (reference) | 75.5 | 0.629 | ~25 min | 2401 | — | 12.2 % | 193 / 610 |
+
+There is no human transcript or hand-marked word times, so "WER" is disagreement with another model, and the timing columns are disagreement too, not error. Much of the WER is punctuation and token splits ("Re -post", "502 ,000", "y 'all"), not misheard words. By reading the transcripts: every large model got the speech right ("Heinz and Webster", "number two global fan for Drake"). The small models are close but miss some words (mlx small drops "Oh wait, let me film a clip real quick"; small.en writes "Hines" and "five hundred and two thousand").
+
+### What the transcripts show
+- **Hallucinations at a cut-off window end.** The sample ends mid-word. The whisper DTW backends (mlx, faster-whisper) add 3–14 invented words in the last 0.4 s ("I have a feeler. I have a feeler. anywhere. Thank you."; "on the web. I'm the number one artist in this place. Here we go."). WhisperX's alignment step and whisper.cpp did not. Every real ASR window will be cut like this. `normalize_words` keeps them (they are inside the file), so W2-A2 or W2-C1 will need a rule, e.g. drop low-probability or zero-length words in the last ~0.5 s, or pad windows and trim.
+- **Token splits.** mlx and faster-whisper split numbers and contractions into separate "words" ("502" + ",000", "y" + "'all"). Captions (W2-C1) must join a token with no leading space onto the previous word. whisper.cpp and WhisperX give whole words.
+- **whisper.cpp timing is the loosest.** It uses token timestamps, not DTW or alignment. Its p90 disagreement is about 1 s against WhisperX and 0.7 s against large-v3. For the spoken-word highlight, that may look visibly off.
+- WhisperX moves some word starts a lot relative to all the others (for example "I am" at 107.4 s, where every whisper model says 105.8 s). Forced alignment is usually the most precise, but on this sample I can't tell who is right without listening.
+
+### Recommendation (not a choice)
+Two candidates are worth a real caption check in W2-A2:
+1. **whisper.cpp large-v3-turbo on Metal.** The fastest by far for large-model accuracy (~2 min of ASR per VOD), lowest memory, whole words, no tail hallucination on this sample. Risk: word timing. Check by eye whether the highlighted word drifts on a rendered clip. If it does, its `dtw` option or a separate alignment pass are the fixes to try.
+2. **WhisperX large-v3-turbo on CPU.** Forced-alignment word times (the spec's named option) and alignment dropped the hallucinated tail. About 8 min of ASR per VOD, ~3 GB RAM, and heavy dependencies (torch, pyannote; it needed Python 3.12 in the throwaway env).
+
+mlx-whisper large-v3-turbo is a middle option (good timing agreement with the other whisper runs, ~9.5 min per VOD), but it hallucinated at the window end. The small models are fast enough to be a fallback but miss words. faster-whisper large on CPU is too slow here.
+
+A fair test for W2-A2: render the same 30 s clip with captions from options 1 and 2 and watch the word highlight.
+
+### Checks
+- The review subagent found these, all fixed:
+  - huge finite times overflowed `round()` (would crash instead of raising `AsrError`),
+  - a word pushed by an overlap could start exactly at `duration_ms`,
+  - `FakeAsr`'s fixed-list path skipped `normalize_words`, so a test could get words outside the window,
+  - the bench script didn't check sample width, ignored `--language` for WhisperX, and rounded the p90 index down.
+
+  Disagreements:
+  - `AsrResult.cache_identity()` lives on the result, so it can't build a key before running ASR, and `language=None` (auto-detect) doesn't record the detected language. Building and checking the cache key is W2-A2 work (T16 and cache reuse). The adapter must report the detected language there.
+  - `isinstance(x, AsrBackend)` doesn't check the signature. That is accepted; it is a light runtime check.
+- No render or UI change, so verify-render and screenshots were not needed.
+
+### Uncertain
+- Times are from a single sample. `faster-whisper small.en` and `mlx-whisper small` ran at the same time as each other, so their numbers may be a little slow.
+- The "load s" column includes the first model download (faster-whisper large-v3-turbo shows 1.3 s because it was already cached), so it is not a fair load time.
+- For mlx, `load_model` warms the cache but the first `transcribe` loads the model again. `compare` uses the faster of 2 runs, so the warm times above are real; mlx peak RSS may be overstated.
+- The models were downloaded to the user's caches (`~/.cache/huggingface`, the pywhispercpp model dir, and `~/.cache/torch` for the 360 MB wav2vec2 aligner). Those are outside the repo and not cleaned up.
