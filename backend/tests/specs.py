@@ -53,6 +53,7 @@ def make_spec(
     font_sha256: str = "b" * 64,
     caption_y: float = 0.40,
     hook_y: float = 0.07,
+    highlight: bool | None = None,  # None: leave highlight_words out, as specs before W2-A2 did
 ) -> ClipSpec:
     length = sum(b - a for a, b in segments)
     data = {
@@ -83,4 +84,6 @@ def make_spec(
         "audio": {"source_gain_db": 0.0, "normalize": normalize},
         "meta": {"title": "", "description": "", "hashtags": [], "credit": "Test"},
     }
+    if highlight is not None:
+        data["captions"]["style"]["highlight_words"] = highlight
     return ClipSpec.model_validate(data)

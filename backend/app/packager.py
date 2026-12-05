@@ -19,6 +19,8 @@ fallback to safe fit is a warning too, with the layout decision's reason.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,6 +33,7 @@ FULL = {"x": 0, "y": 0, "w": 1, "h": 1}
 CAPTION_FONT_PX = 64
 HOOK_FONT_PX = 58
 PRESET_VERSION = 1
+HIGHLIGHT_ENV = "CLIPSTUDIO_CAPTION_HIGHLIGHT"  # "1" lights the spoken word; default off (docs/SPEC.md Decisions, ASR)
 SEGMENT_ID = "seg_01"
 
 # preset -> (caption anchor_y, hook anchor_y)
@@ -91,6 +94,16 @@ def layers_for(decision: LayoutDecision) -> list[dict[str, Any]]:
     ]
 
 
+def highlight_setting(environ: Mapping[str, str] | None = None) -> bool:
+    """Spoken-word highlight for new specs: off unless ``CLIPSTUDIO_CAPTION_HIGHLIGHT`` is 1/true/on/yes.
+
+    Off by default because whisper.cpp word starts are off by more than 300 ms
+    for 1 word in 10 (W2-A2 timing check); captions still show 1-3 word lines.
+    """
+    env = os.environ if environ is None else environ
+    return env.get(HIGHLIGHT_ENV, "").strip().lower() in {"1", "true", "on", "yes"}
+
+
 def package(
     *,
     clip_id: str,
@@ -102,6 +115,7 @@ def package(
     font: PinnedFont,
     hook_text: str | None = None,
     credit: str = "",
+    highlight_words: bool = False,
 ) -> Packaged:
     """ClipSpec revision 1 for one interval. Raises ``pydantic.ValidationError`` if it is invalid."""
     segment = Segment(id=SEGMENT_ID, source_in_ms=start_ms, source_out_ms=end_ms)
@@ -126,7 +140,8 @@ def package(
         "captions": {
             "style": {"font_asset_id": font.asset_id, "font_sha256": font.sha256, "font_size_px": CAPTION_FONT_PX,
                       "color": "#FFFFFF", "highlight_color": "#FFE14D", "outline_px": 4,
-                      "anchor_x": 0.5, "anchor_y": caption_y, "max_words": 3},
+                      "anchor_x": 0.5, "anchor_y": caption_y, "max_words": 3,
+                      "highlight_words": highlight_words},
             "words": captions.word_dicts(),
         },
         "overlays": [] if not hook else [

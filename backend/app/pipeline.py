@@ -45,7 +45,7 @@ from app.fonts import SYSTEM_FONT, FontError, install_font
 from app.jobs import NewJob, Outcome
 from app.layout import decide_layout
 from app.models import Asset, Clip, Generation, Job, StreamerProfile, Vod, new_id
-from app.packager import PinnedFont, PinnedSource, package
+from app.packager import PinnedFont, PinnedSource, highlight_setting, package
 from app.worker import JobContext, JobError
 
 SECTION_PAD_MS = 5_000
@@ -548,7 +548,8 @@ class PackageStage:
         transcript = merge_transcripts([load_transcript(ctx.data_dir, a) for a in words_assets])
         try:
             packaged = package(clip_id=clip_id, source=source, start_ms=start_ms, end_ms=end_ms, decision=decision,
-                               transcript=transcript, font=font, hook_text=item.get("hook_text"), credit=credit)
+                               transcript=transcript, font=font, hook_text=item.get("hook_text"), credit=credit,
+                               highlight_words=highlight_setting())
         except ValidationError as e:
             raise JobError("spec_invalid", f"packaged spec is invalid: {e.errors()[0]['msg'] if e.errors() else e}") from e
 

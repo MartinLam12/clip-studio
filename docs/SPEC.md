@@ -176,7 +176,7 @@ The first time a streamer has no profile, the gallery shows a banner: “Set up 
 ### Captions
 
 - 1–3 words per line, upper case, 64 px, 4 px black outline, white text.
-- The word being spoken turns yellow (`#FFE14D`). Built as per-word ASS events; no animation beyond that in v1.
+- Spoken-word highlight: the word being spoken turns yellow (`#FFE14D`), built as per-word ASS events; no animation beyond that in v1. **Off by default** (see Decisions, ASR): each line is then one white event from its first word's start to its last word's end. `CLIPSTUDIO_CAPTION_HIGHLIGHT=1` turns it back on for new specs; the choice is stored in the spec as `captions.style.highlight_words` (a spec without the field keeps the highlight on).
 - No speech means no captions. ASR failure shows a warning and renders without captions.
 
 ### Hook line
@@ -292,7 +292,7 @@ Asset IDs and hashes are placeholders.
   ],
   "captions": {
     "style": {"font_asset_id": "font_01", "font_sha256": "bbbb…bbbb", "font_size_px": 64, "color": "#FFFFFF",
-              "highlight_color": "#FFE14D", "outline_px": 4, "anchor_x": 0.5, "anchor_y": 0.40, "max_words": 3},
+              "highlight_color": "#FFE14D", "outline_px": 4, "anchor_x": 0.5, "anchor_y": 0.40, "max_words": 3, "highlight_words": false},
     "words": [
       {"segment_id": "seg_01", "start_offset_ms": 120, "end_offset_ms": 600, "text": "WAIT"},
       {"segment_id": "seg_01", "start_offset_ms": 600, "end_offset_ms": 1210, "text": "he"}
@@ -699,7 +699,7 @@ These defaults unblock the build; none is evidence that it beats the alternative
 | Queue | Jobs table polled by one worker; no Huey | Throughput needs concurrency |
 | Inputs | Local files and Twitch | Core flow is stable and another source is authorized |
 | Ingest | Audio + chat first (`Audio_Only`); video as selected sections with 5 s padding (gate passed 2026-12-03 on 3 VODs); full download as fallback | A section fails probing or lands more than one frame off |
-| ASR | One backend chosen after a hardware test (WhisperX on a compatible NVIDIA GPU; otherwise a local alternative or opted-in hosted ASR) | Word timing, speed or cost falls short |
+| ASR | **Chosen 2026-12-05 (W2-A2):** whisper.cpp `large-v3-turbo` on Metal via pywhispercpp, language `en`, DTW token timestamps on (`CLIPSTUDIO_ASR_DTW=0` turns them off). Windows only; words starting in a window's last 500 ms are dropped unless the window ends at the VOD end. Cache identity: backend, model, language, DTW flag. **Highlight rule:** if DTW word-start p90 vs WhisperX is ≤ 300 ms, keep the spoken-word highlight on; otherwise turn it off by default (captions stay as 1–3 word lines) with a setting to turn it back on. **Measured:** p90 326 ms (median 100 ms) on the 120 s W2-A1 sample, so the highlight is off by default (`CLIPSTUDIO_CAPTION_HIGHLIGHT=1` turns it on) | Word timing, speed or cost falls short; or a fix (e.g. a fixed DTW offset) brings p90 to ≤ 300 ms |
 | LLM | Off by default; one provider, strict schema, cached | Heuristic precision@12 is below 40% |
 | Renderer | FFmpeg + ASS; up to 3 layers, 2 overlays | An effect cannot be done this way |
 | Output frame rate | 30 fps for v1, including from 60 fps sources | After Week 4: revisit 60 fps |
@@ -715,7 +715,7 @@ Auto-posting, trend mining, zoom and motion effects, music and sound effects, a 
 
 - ~~Does Twitch offer an audio-only rendition for the VODs you will clip? (Week 1 check)~~ **Answered 2026-12-03: yes.** `yt-dlp -F` on video 2948245361 (2 h 46 min) lists `Audio_Only`, AAC-LC (`mp4a.40.2`) at \~218 kbps, \~259 MiB. That VOD's source rendition is 1080p60 H.264 at \~4.85 Mbps, below the 6 Mbps used in the disk estimates.
 - Is section download accurate to one frame? (Week 1 check)
-- Which GPU, if any, is on the machine that will run this? This decides the ASR backend.
+- ~~Which GPU, if any, is on the machine that will run this? This decides the ASR backend.~~ **Answered 2026-12-05:** Apple Silicon (Metal); ASR is whisper.cpp (see Decisions).
 - What are the Lacy campaign's rules: required credit, watermark, tags, length limits, posting platforms? They go on the profile.
 - How long do the target streamer's VODs stay up? This sets how soon after a stream a generation must start.
 - Which LLM provider and monthly budget, if Week 4 needs one?

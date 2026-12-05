@@ -98,6 +98,19 @@ def test_caption_warnings_become_clip_warnings():
     assert [(w["code"], w.get("detail")) for w in out.warnings] == [("asr_failed", "model crashed")]
 
 
+def test_new_specs_have_the_highlight_off_unless_asked():
+    assert pkg().spec.captions.style.highlight_words is False
+    assert pkg(highlight_words=True).spec.captions.style.highlight_words is True
+
+
+@pytest.mark.parametrize(("value", "on"), [(None, False), ("", False), ("0", False), ("1", True), ("on", True),
+                                           ("TRUE", True)])
+def test_highlight_setting(value, on):
+    from app.packager import highlight_setting
+
+    assert highlight_setting({} if value is None else {"CLIPSTUDIO_CAPTION_HIGHLIGHT": value}) is on
+
+
 def test_spec_outside_the_source_is_rejected():
     from pydantic import ValidationError
 

@@ -210,6 +210,26 @@ def test_word_lit_only_inside_its_interval_and_line_held_unlit_through_a_pause()
     assert {override_blocks(t)[1] for *_, t in events} == {"A B"}
 
 
+def test_highlight_off_one_unlit_event_per_line():
+    # Lines: "WAIT WHAT WAS" (0.1-1.3 s), then "THAT NO" after a pause (2.5-3.3 s), with a short gap inside.
+    words = [word("wait", 100, 500), word("what", 500, 900), word("was", 1_000, 1_300),
+             word("that", 2_500, 2_900), word("no", 2_900, 3_300)]
+    on = dialogues(compile_ass(make_spec("talking-head", [(0, 5_000)], words=words, highlight=True), FONT))
+    off = dialogues(compile_ass(make_spec("talking-head", [(0, 5_000)], words=words, highlight=False), FONT))
+    assert [override_blocks(t)[1] for *_, t in off] == ["WAIT WHAT WAS", "THAT NO"]
+    assert all("\\1c" not in t for *_, t in off)
+    assert all(t.startswith("{\\pos(540,768)}") for *_, t in off)
+    # Each line is on screen for exactly the frames it is on with the highlight.
+    assert [(s, e) for s, e, *_ in off] == [(on[0][0], on[3][1]), (on[4][0], on[5][1])]
+
+
+def test_specs_without_the_field_keep_the_highlight():
+    words = [word("a", 0, 300), word("b", 300, 600)]
+    assert make_spec("talking-head", [(0, 5_000)], words=words).captions.style.highlight_words is True
+    assert compile_ass(make_spec("talking-head", [(0, 5_000)], words=words), FONT) == \
+        compile_ass(make_spec("talking-head", [(0, 5_000)], words=words, highlight=True), FONT)
+
+
 def test_words_shorter_than_a_frame_stay_in_their_line():
     # ASR gives 20-30 ms words like "I"; they must not vanish from the caption.
     spec = make_spec("talking-head", [(0, 5_000)],

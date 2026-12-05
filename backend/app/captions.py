@@ -21,7 +21,8 @@ gets its own event showing the whole line with that word in the highlight
 colour, on exactly the output frames whose time lies in its interval (T17).
 Through a short pause inside a line the line stays on screen with no word
 lit. A word shorter than a frame gets one frame. Event times sit between
-frames (see :func:`frame_cs`).
+frames (see :func:`frame_cs`). With ``highlight_words`` off, each line is one
+event in the base colour, from its first word's start to its last word's end.
 
 Hook: one event per overlay, top-centred at its anchor, bold, on a dark box.
 """
@@ -160,6 +161,10 @@ def caption_events(spec: ClipSpec) -> list[Event]:
     events = []
     pos = f"{{\\pos({x},{y})}}"
     for group in group_words(word_frames(spec), style.max_words):
+        if not style.highlight_words:
+            events.append(Event(group[0].first, max(w.end for w in group), "Caption",
+                                pos + " ".join(o.text for o in group)))
+            continue
         for k, w in enumerate(group):
             nxt = group[k + 1].first if k + 1 < len(group) else None
             # Lit only inside its own interval, and never past the next word's start.

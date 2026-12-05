@@ -150,6 +150,8 @@ class CaptionStyle(_Strict):
     anchor_x: Unit
     anchor_y: Unit
     max_words: Annotated[int, Field(ge=1, le=3)]
+    # Light the spoken word. Specs written before W2-A2 lack the field and keep it on.
+    highlight_words: bool = True
 
 
 class Word(_Strict):
