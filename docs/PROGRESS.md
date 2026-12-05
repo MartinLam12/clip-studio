@@ -17,6 +17,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W2-U2) The API table has no field for the setup page to find a VOD's frames from a profile, or to link a VOD set up from the gallery banner. Built as additive fields: `frames_vod_id` on profile responses (newest linked VOD with fetched video), optional `vod_id` on POST /profiles (links that VOD if it has no profile), and `profile {id, name, confirmed}` on GET /generations/{id}. Proposal: list them in "API and routes".
 - (W3-S2) "Fusion fix" says to z-score the fused series per availability group "if T25 fails on real VODs". T25 itself is synthetic, and with correlated peaks (the realistic case the spec names) the bare √(Σw²) rule fails it: the missing-chat half gets about 20% of picks against a planted 50%. Built with the per-group z-score on by default (`rank(..., group_zscore=True)`; `False` gives the bare rule for W3-EVAL). Also added a rule the spec doesn't have: a group under 60 bins (5 min) keeps its sqrt-rule value unless it is the largest group, so the 3-bin chat-lag tail on every VOD isn't z-scored over 3 values. Proposal: state that the fallback is the default and give the minimum group size.
 - (W2-U2) The posts table gives no platform list or URL rule. Built with free-text platform (1–40 chars; the page suggests TikTok, YouTube Shorts, Instagram Reels, X, Facebook Reels), http(s) URLs without credentials, and 409 for the same URL twice on one clip. Proposal: fix a platform list if views are to be compared per platform.
+- (W3-S3) "Refine" says to move each edge to the *nearest* boundary and also to keep 20–60 s by default. The two can conflict: the nearest start boundary may leave a 19 s clip. Built so the 20–60 s default wins, then more edges on a boundary, then the smaller move. Edges with no boundary in reach may also move freely (up to ±15 s) just far enough to reach 20 s. Near the VOD edges a candidate is only 15–30 s long, so without this rule it would stay short. Proposal: state the priority, and say whether lengthening without a boundary is allowed.
 
 ## 2026-12-03 W1-X1
 
@@ -727,3 +728,31 @@ The profile setup page, the post tracker page, and the posts API they need. Comm
 - **Near the VOD start/end** the window averages fewer bins, so a bump's edge bin can outscore its centre (the peak moves toward the edge). This follows "average valid bins only" literally.
 - **T25's synthetic model**: one shared latent series plus independent noise per signal; chat masked for the second half. If peaks were only in audio (chat uncorrelated), chat would dilute those peaks in the chat half under any rule.
 - **Not done here**: "Exclude raid, BRB or no-content stretches" and the second deduplication belong to W3-S3.
+
+## 2026-12-05 W3-S3
+
+### What changed
+- New `backend/app/analysis/select.py`, pure and deterministic. It is not yet wired into a job stage (that's W3-F1). The ASR backend is still `[needs-human]` (W2-A2), so it is built against `Transcript` and tested with `FakeAsr`.
+  - **ASR windows**: `asr_windows(candidates, duration)` gives ±60 s around each candidate, clamped and merged. `transcribe_candidates(candidates, duration, run_asr)` makes one call with those windows and makes no call when there are no candidates. A transcript with any window outside the plan raises `ValueError`. `merge_windows`/`ASR_PAD_MS` moved here from `pipeline.py`, which imports them (manual mode uses the same code).
+  - **Boundaries**: a *sentence* boundary follows a word ending in `. ! ? …`, ignoring closing quotes and brackets. A *pause* boundary sits at a gap of ≥ 700 ms, or at a window edge with a gap of ≥ 700 ms. Joined tokens count as one word. Start = word start − min(150 ms, gap/2); end = word end + min(300 ms, gap/2).
+  - **Refine**: each edge moves ≤ ±15 s, stays inside the candidate's transcribed window (or its planned window if that window's ASR failed) and the VOD, and the peak stays inside. Hard limit 10–90 s. Pairs are chosen by: in 20–60 s, then more edges snapped, then the smaller total move, then earlier. If no pair is valid (VOD < 10 s), the candidate is dropped.
+  - **Select**: stable rank order. Clips that overlap an exclusion stretch are dropped. Nothing detects raid/BRB yet, so the list is empty by default, and an excluded clip never suppresses a lower-ranked one. Then dedup again (IoU ≥ 0.5), cap at 12, rerank 1..n; nothing is padded. `Selected.to_json()` keeps the candidate ID, the original edges and the snap kinds.
+- Tests: `tests/unit/test_select.py` has 24 tests.
+  - T30: near start, with and without words; near end, with and without words; a boundary outside the window is not used; VOD under 10 s is dropped; a 12 s VOD gives a 10–20 s clip; dedup again mid-VOD and near the end, where lengthening to 20 s pushes IoU from 0.46 to 0.54.
+  - A Hypothesis invariant test covers: inside the transcribed window and the VOD, 10–90 s, ≤ ±15 s moves, peak inside, pairwise IoU < 0.5, no exclusion overlap, ≤ 12, ranks 1..n, and the same result for reversed input.
+  - Also covered: ASR call windows and count, no ASR without candidates, boundaries, joined tokens, the cap of 12, and no padding.
+
+### Checks
+- Backend: 659 tests pass. No web, render or UI change, so no screenshots and no verify-render run.
+- Review subagent: no correctness bugs found. Fixed from its findings:
+  1. Near-edge T30 tests asserted only loose bounds and used no real boundaries. They now assert exact edges and kinds, and a near-end dedup case was added.
+  2. The Hypothesis window check was circular. It now checks against `transcript.windows` and includes exclusions.
+  3. The "ASR call order" part had no code or test. Added `transcribe_candidates` and its tests.
+  4. Refine ignored the transcript's own windows. It now uses the transcribed window, falling back to the plan when that window's ASR failed.
+  5. Exclusions dropped only clips at least half inside a stretch. Now any overlap excludes.
+- Review findings kept as built (recorded): length-default priority over the "nearest" boundary, and free lengthening that can cut mid-word (see Spec proposals). "Activity boundary" is read as a speech pause, not as loudness or chat activity.
+
+### Uncertain / not done
+- The values 700 ms pause, 150 ms lead and 300 ms tail are my choices; tune them on real VODs in Week 4.
+- Raid/BRB/no-content detection does not exist; only the `exclusions` hook does.
+- The real transcript (W2-A2) may punctuate differently, and sentence boundaries depend on the backend emitting punctuation.
