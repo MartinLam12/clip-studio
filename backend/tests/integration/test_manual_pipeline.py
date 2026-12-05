@@ -213,7 +213,7 @@ class CrashingAsr:
     def identity(self):
         return {"backend": "crash"}
 
-    def transcribe(self, ctx, audio_path, windows):
+    def transcribe(self, ctx, audio_path, windows, *, duration_ms):
         raise RuntimeError("model ran out of memory")
 
 

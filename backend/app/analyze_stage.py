@@ -41,7 +41,7 @@ from app.analysis import signals as sig
 from app.files import resolve_data_path, sha256_file, write_synced
 from app.jobs import NewJob, Outcome
 from app.models import Asset, Candidate, Clip, Generation, Job, Vod, now_ms
-from app.pipeline import (NewAsset, NoAsr, Transcriber, cached_asset, canonical_hash, publish_derived,
+from app.pipeline import (NewAsset, Transcriber, cached_asset, canonical_hash, default_transcriber, publish_derived,
                           transcribe_windows)
 from app.worker import JobContext, JobError
 
@@ -68,7 +68,7 @@ def _chat_times(path: Path) -> list[int]:
 
 class AnalyzeStage:
     def __init__(self, transcriber: Transcriber | None = None, *, run: media.Runner | None = None) -> None:
-        self.transcriber = transcriber or NoAsr()
+        self.transcriber = transcriber or default_transcriber()
         self._run = run  # tests may replace ffmpeg; None means ctx.run (own process group, cancellable)
 
     # --- run --------------------------------------------------------------
@@ -122,7 +122,7 @@ class AnalyzeStage:
         windows = selection.asr_windows(candidates, duration_ms)
         if windows:
             res = transcribe_windows(ctx, self.transcriber, vod_id=vod_id, audio_rel=audio_rel,
-                                     audio_sha=audio_sha, windows=windows)
+                                     audio_sha=audio_sha, windows=windows, duration_ms=duration_ms)
             new_assets += res.new_assets
             words_ids, transcript = res.asset_ids, res.transcript
         picked = selection.select(candidates, transcript, duration_ms) if transcript is not None else []

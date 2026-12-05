@@ -20,7 +20,7 @@ from app.caption_words import Transcript
 from app.export import ExportStage
 from app.ingest_stage import IngestStage
 from app.media import ChatMessage, ChatUnavailable
-from app.pipeline import PackageStage, TranscribeStage, YtDlpSections
+from app.pipeline import NoAsr, PackageStage, TranscribeStage, YtDlpSections
 from app.render_stage import RenderStage
 
 URL = "https://www.twitch.tv/videos/2947333708"
@@ -131,7 +131,7 @@ class FakeTranscriber:
     def identity(self):
         return {"backend": "fake", "model": "every-400ms"}
 
-    def transcribe(self, ctx, audio_path, windows):
+    def transcribe(self, ctx, audio_path, windows, *, duration_ms):
         assert audio_path.is_file()
         self.calls.append(list(windows))
         results = []
@@ -146,6 +146,7 @@ def fake_stages(media: dict, *, transcriber=None, render=None, chat=None,
                 duration_s: int = VOD_S, yt=None) -> tuple[FakeYtDlp, dict]:
     """The pipeline stages without the network. ``yt`` replaces the default FakeYtDlp."""
     yt = yt or FakeYtDlp(media, duration_s=duration_s)
+    transcriber = transcriber or NoAsr()  # never load a real ASR model in tests
     return yt, {
         "ingest": IngestStage(chat=chat or NoChat(), run=yt, disk_reserve_bytes=0),
         "analyze": AnalyzeStage(transcriber),

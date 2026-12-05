@@ -324,13 +324,13 @@ class CancelDuringAsr(FakeTranscriber):
         super().__init__()
         self.data, self.gen_id = data, gen_id
 
-    def transcribe(self, ctx, audio_path, windows):
+    def transcribe(self, ctx, audio_path, windows, *, duration_ms):
         with db.session(ctx.engine) as s:
             g = s.get(Generation, self.gen_id)
             g.cancel_requested = True
             s.add(g)
             s.commit()
-        return super().transcribe(ctx, audio_path, windows)
+        return super().transcribe(ctx, audio_path, windows, duration_ms=duration_ms)
 
 
 def test_t32_cancelled_during_analysis_fans_out_nothing(vod, tmp_path):

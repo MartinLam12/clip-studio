@@ -2,10 +2,11 @@
 
 ``transcribe`` (one job per generation, pipeline step 4)
     Merges ±60 s windows around the clips' intervals and hands them to a
-    :class:`Transcriber`. The windowed ASR implementation belongs to W2-A2
-    (backend not chosen yet), so the default transcriber reports every window
-    as failed with a clear message: clips still render, without captions and
-    with the ``asr_failed`` warning (ASR failure is a warning, not a crash).
+    :class:`Transcriber`. The default is :class:`WindowsTranscriber` over
+    whisper.cpp (W2-A2): each window is cut to its own 16 kHz WAV and
+    transcribed alone. A window whose ASR fails is marked failed; its clips
+    render without captions and with the ``asr_failed`` warning (ASR failure
+    is a warning, not a crash).
     Each window's transcript is its own ``words`` asset under
     ``media/{vod}/derived/{input_hash}/`` (:func:`transcribe_windows`, shared
     with auto mode); a complete transcript of the same window is reused.
@@ -26,6 +27,8 @@ import hashlib
 import json
 import math
 import os
+import threading
+import wave
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -34,6 +37,7 @@ from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from app import generations, jobs, media, proc
+from app.analysis.asr import AsrBackend, AsrError, WhisperCppAsr, drop_window_tail
 from app.analysis.select import ASR_PAD_MS, merge_windows  # noqa: F401  (shared with auto mode)
 from app.caption_words import FailedWindow, Transcript, Window
 from app.files import fsync_dir, fsync_file, resolve_data_path, sha256_file, write_synced
@@ -49,7 +53,9 @@ WORDS_SCHEMA_VERSION = 2  # 2: one words asset per ASR window (was one per windo
 VIDEO_KINDS = ("source", "section")
 HALF_FRAME_MS = 17
 DEFAULT_SECTION_KBPS = 8000  # 1080p60 measured ~6 Mbps in W1-X1; estimate high
-NO_ASR_MESSAGE = "No ASR backend is set up yet (W2-A2), so there is no transcript."
+NO_ASR_MESSAGE = "No ASR backend is set up, so there is no transcript."
+WINDOW_CUT_TIMEOUT_S = 300
+WINDOW_SHORT_MS = 1_000  # a cut this much shorter than its window is missing audio, not silent
 NOT_COVERED = "ASR returned nothing for this part of the window"
 
 
@@ -60,21 +66,96 @@ class Transcriber(Protocol):
         """What the cached transcript depends on (backend, model, version, language)."""
         ...
 
-    def transcribe(self, ctx: JobContext, audio_path: Path, windows: list[tuple[int, int]]) -> Transcript:
-        """Words in VOD time for each window; a window that fails goes in ``Transcript.failed``."""
+    def transcribe(self, ctx: JobContext, audio_path: Path, windows: list[tuple[int, int]], *,
+                   duration_ms: int) -> Transcript:
+        """Words in VOD time for each window; a window that fails goes in ``Transcript.failed``.
+
+        ``duration_ms`` is the VOD's length (a window ending there is not cut off).
+        """
         ...
 
 
 class NoAsr:
-    """Until W2-A2 picks a backend: every window fails, honestly labelled."""
+    """No ASR: every window fails, honestly labelled."""
 
     def identity(self) -> dict[str, Any]:
         return {"backend": "none"}
 
-    def transcribe(self, ctx: JobContext, audio_path: Path, windows: list[tuple[int, int]]) -> Transcript:
+    def transcribe(self, ctx: JobContext, audio_path: Path, windows: list[tuple[int, int]], *,
+                   duration_ms: int) -> Transcript:
         return Transcript(windows=(), words=(),
                           failed=tuple(FailedWindow(start_ms=a, end_ms=b, error=NO_ASR_MESSAGE) for a, b in windows))
 
+
+
+class WindowsTranscriber:
+    """Windows-only transcription (docs/SPEC.md "Transcribe"): one ASR call per window.
+
+    Each window ``[a, b)`` of the VOD audio is cut by ffmpeg to a 16 kHz mono
+    WAV in the job's tmp dir and transcribed alone. Words in the window's last
+    500 ms are dropped unless it ends at the VOD end (:func:`drop_window_tail`),
+    then moved to VOD time. A window whose cut or ASR fails is marked failed
+    and the others go on.
+    """
+
+    def __init__(self, backend: AsrBackend) -> None:
+        self.backend = backend
+
+    def identity(self) -> dict[str, Any]:
+        ident = getattr(self.backend, "identity", None)
+        return dict(ident()) if callable(ident) else {"backend": self.backend.name, "model": self.backend.model}
+
+    def transcribe(self, ctx: JobContext, audio_path: Path, windows: list[tuple[int, int]], *,
+                   duration_ms: int) -> Transcript:
+        language = getattr(self.backend, "language", None)
+        done, failed = [], []
+        for i, (a, b) in enumerate(windows):
+            wav = ctx.tmp_dir / f"asr_window_{i}.wav"
+            try:
+                file_ms = cut_window(ctx, audio_path, a, b, wav)
+                res = self.backend.transcribe(wav, duration_ms=file_ms, language=language, cancel=ctx.cancel)
+            except AsrError as e:
+                failed.append((a, b, str(e) or "ASR failed"))
+                continue
+            finally:
+                wav.unlink(missing_ok=True)
+            done.append((a, b, drop_window_tail(res, window_ms=b - a, at_vod_end=b >= duration_ms)))
+        return Transcript.from_windows(done, failed=failed)
+
+
+def cut_window(ctx: JobContext, audio_path: Path, start_ms: int, end_ms: int, dst: Path) -> int:
+    """VOD audio ``[start_ms, end_ms)`` as 16 kHz mono 16-bit WAV; returns the file's length in ms.
+
+    ffmpeg writes an empty file, without an error, when the window is past the
+    audio's end; that must fail the window, never read as confirmed silence.
+    """
+    res = ctx.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start_ms / 1000:.3f}",
+                   "-t", f"{(end_ms - start_ms) / 1000:.3f}", "-i", f"file:{audio_path}", "-map", "0:a:0",
+                   "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", f"file:{dst}"],
+                  timeout_s=WINDOW_CUT_TIMEOUT_S)
+    if res.returncode != 0 or not dst.is_file():
+        raise AsrError(f"could not cut the ASR window: {res.stderr.strip()[-500:]}")
+    try:
+        with wave.open(str(dst)) as w:
+            file_ms = w.getnframes() * 1000 // w.getframerate()
+    except (wave.Error, EOFError) as e:
+        raise AsrError(f"cut ASR window is not a valid WAV: {e}") from e
+    if file_ms < end_ms - start_ms - WINDOW_SHORT_MS:
+        raise AsrError(f"audio for window [{start_ms}, {end_ms}) ms is only {file_ms} ms long")
+    return file_ms
+
+
+_default_lock = threading.Lock()
+_default: Transcriber | None = None
+
+
+def default_transcriber() -> Transcriber:
+    """whisper.cpp large-v3-turbo over windows, shared by every stage so the model loads once."""
+    global _default
+    with _default_lock:
+        if _default is None:
+            _default = WindowsTranscriber(WhisperCppAsr.from_env())
+        return _default
 
 def canonical_hash(data: dict[str, Any]) -> str:
     text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -176,7 +257,7 @@ class WindowsResult:
 
 
 def transcribe_windows(ctx: JobContext, transcriber: Transcriber, *, vod_id: str, audio_rel: str, audio_sha: str,
-                       windows: list[tuple[int, int]]) -> WindowsResult:
+                       windows: list[tuple[int, int]], duration_ms: int) -> WindowsResult:
     """ASR on ``windows`` with one cached ``words`` asset per window (docs/SPEC.md "Cache keys").
 
     A window whose complete transcript is cached (same audio, window and
@@ -202,7 +283,7 @@ def transcribe_windows(ctx: JobContext, transcriber: Transcriber, *, vod_id: str
         if not audio_path.is_file() or sha256_file(audio_path) != audio_sha:
             raise JobError("audio_missing", f"audio file is missing or changed: {audio_rel}")
         try:
-            fresh = transcriber.transcribe(ctx, audio_path, missing)
+            fresh = transcriber.transcribe(ctx, audio_path, missing, duration_ms=duration_ms)
         except proc.Cancelled:
             raise
         except Exception as e:  # ASR failure is a warning, not a crash: clips render without captions
@@ -238,7 +319,7 @@ def transcribe_windows(ctx: JobContext, transcriber: Transcriber, *, vod_id: str
 
 class TranscribeStage:
     def __init__(self, transcriber: Transcriber | None = None) -> None:
-        self.transcriber = transcriber or NoAsr()
+        self.transcriber = transcriber or default_transcriber()
 
     def run(self, ctx: JobContext) -> Outcome:
         with ctx.session() as s:
@@ -263,7 +344,7 @@ class TranscribeStage:
 
         windows = merge_windows([(i["start_ms"], i["end_ms"]) for i in items], duration_ms)
         res = transcribe_windows(ctx, self.transcriber, vod_id=vod_id, audio_rel=audio_rel, audio_sha=audio_sha,
-                                 windows=windows)
+                                 windows=windows, duration_ms=duration_ms)
 
         def apply(s: Session) -> None:
             for new in res.new_assets:
