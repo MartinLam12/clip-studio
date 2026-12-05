@@ -378,3 +378,49 @@ A fair test for W2-A2: render the same 30 s clip with captions from options 1 an
 - The "load s" column includes the first model download (faster-whisper large-v3-turbo shows 1.3 s because it was already cached), so it is not a fair load time.
 - For mlx, `load_model` warms the cache but the first `transcribe` loads the model again. `compare` uses the faster of 2 runs, so the warm times above are real; mlx peak RSS may be overstated.
 - The models were downloaded to the user's caches (`~/.cache/huggingface`, the pywhispercpp model dir, and `~/.cache/torch` for the 360 MB wav2vec2 aligner). Those are outside the repo and not cleaned up.
+
+## 2026-12-04 W2-C1
+
+Word-timed captions from transcript words, built against the fake ASR adapter (W2-A2 is still `[needs-human]`).
+
+### What changed
+- New `backend/app/caption_words.py`:
+  - `Transcript` holds the words of the windows that were transcribed, in VOD time, plus the windows that failed and their errors. `Transcript.from_windows` moves window-relative ASR words to VOD time and clips words that run past the window end. The WAV can run a few ms long because of audio frame rounding, and that used to crash.
+  - `build_caption_words(segments, transcript)` turns each word into ClipSpec caption words. It intersects the word with each segment and rebases it to that segment's start, drops words inside a cut, joins split tokens into one word, and gives a zero-length word 1 ms. It returns at most one warning:
+    - `no_speech`: the whole clip was transcribed and nobody spoke.
+    - `asr_failed`: no part of the clip has a transcript.
+    - `asr_partial`: part of the clip has a transcript; the words that exist are kept.
+  - Each warning has `as_json()` (`code`, `message`, and an optional `detail` holding only the errors of failed windows that overlap the clip), ready for `clips.warnings_json`.
+- `app/analysis/asr.py`: `AsrWord` and `RawWord` have a new `joins_previous` flag. The adapter sets it (whisper marks a new word with a leading space). `normalize_words` keeps the flag only when the word just before was kept, so a token never joins across a dropped word or across windows.
+- `app/captions.py` (the W1-R2 compiler) behaves differently now. A word is lit only on frames inside its own interval. During a pause of 700 ms or less inside a line, the line stays on screen with no word lit. Before, the highlight stayed on the previous word until the next one started, which broke T17. One W1-R2 unit test was updated to match, and another one's words now touch.
+
+### Checks
+- Tests: T17 and T18 are in `tests/integration/test_caption_timing.py`; T19 and the mapping/joining/validation tests are in `tests/unit/test_caption_words.py`. All 396 backend tests pass.
+  - T17 goes from fake ASR on a window through to rendered frames. Its first segment is 1990 ms, so the frame quantization at the cut is exercised. It includes a 300 ms pause inside a line, a joined "502,000", a word inside the cut, and words clipped at the cut and at the clip end. On every one of the 120 frames it checks that text is present exactly when expected and that the lit word is the one whose interval holds that frame.
+  - T18 has three segments, each holding a flash and its beep. The flashes land on frames 30, 60 and 90, and the beeps start within 1/30 s.
+- verify-render, run twice (before and after the compiler change), with `tmp/verify_c1.py`. Caption words came from fake whisper-style tokens through `build_caption_words`.
+  - Every preset: h264 + aac, 1080x1920, 30 fps, 300 frames.
+  - Frames are in `tmp/frames_c1/<preset>/` (f10, f50, f90, joined, sheet). I looked at them:
+    - No flat bars; safe-fit has its blurred fill.
+    - Captions are readable and inside the frame: at the seam in stacked, at y≈0.70 in the other two.
+    - The hook is fully visible at the top.
+    - Stacked has no gap row.
+    - "502,000" and "Y'ALL" show and light as single words. Exactly one word is lit at a time, or none during the brief pauses between words.
+  - stacked f50 has no caption. That frame is the first frame after the cut at 5.0 s and falls in a 33 ms gap between words, so this is correct.
+  - Sync, flash + beep after two cuts: flash frames are [30-32, 60-62, 90-92] and beeps start at 1.000, 2.000 and 3.000 s.
+- Review subagent findings:
+  - Fixed:
+    1. The highlight stayed on through pauses, against T17.
+    2. A word past the window end crashed `from_windows`.
+    3. Errors weren't tied to windows, so an unrelated window's error could show up as the detail, and a clip outside every window was reported as failed with no reason. Failures are now `failed` windows, and the detail says "Not inside any transcribed window." when that is the cause.
+    4. Test gaps: frame rounding was never exercised, not every highlight switch was checked, and T18 could hit an IndexError on silent audio.
+  - Not changed:
+    - Truncating to 100 characters could split an emoji. Real words are never that long.
+    - `VodWord` is strict, so numpy integers would be rejected. Adapters must pass plain ints.
+
+### Uncertain / open
+- How I read T17: "show a word" means the *lit* word. The whole line (1–3 words) is still drawn from its first word's start, so the coming words of a line are visible before they are spoken. That is the usual caption style and matches the spec's per-word highlight. If T17 means each word must not appear at all before it is spoken, the compiler would need to reveal words one at a time.
+- Nothing calls `build_caption_words` from app code yet. The packager and the job that writes `warnings_json` come with W2-M1, and the window transcription (catching `AsrError` per window into `failed`) comes with W2-A2. The T19 path from "ASR raised" to "warning stored on the clip" is only tested through a test helper so far.
+- A `no_speech` warning on a clip would make it `needs_attention` (SPEC: valid video with warnings). That is honest but may flag clips that are fine. Decide when W2-M1 wires up clip status.
+- The hallucinated words at a cut-off window end found in W2-A1 are still not handled. That belongs to W2-A2 (pad windows and trim, or drop low-probability words near the end).
+- A word that straddles a cut, or spans two touching segments, appears in both. This follows "intersects and rebases".
