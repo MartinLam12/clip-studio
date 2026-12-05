@@ -369,6 +369,9 @@ def generation_json(session: Session, gen: Generation) -> dict[str, Any]:
         else:
             stage = "queued"
     errors = [_error_json(j) for j in latest if j.status in ("failed", "interrupted")]
+    # Same rule packaging uses (pipeline.py): the generation's own profile, else the VOD's.
+    profile_id = settings(gen).get("profile_id") or (vod.profile_id if vod else None)
+    profile = session.get(StreamerProfile, profile_id) if profile_id else None
     return {
         "id": gen.id,
         "vod_id": gen.vod_id,
@@ -383,6 +386,8 @@ def generation_json(session: Session, gen: Generation) -> dict[str, Any]:
             "failed": sum(c.status == "failed" for c in clips),
         },
         "errors": errors,
+        "profile": None if profile is None else {"id": profile.id, "name": profile.name,
+                                                 "confirmed": profile.confirmed},
         "created_at": gen.created_at,
         "finished_at": gen.finished_at if state in FINAL_STATES else None,
     }

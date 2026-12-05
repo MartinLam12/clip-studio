@@ -17,6 +17,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Link href="/" className="brand">
             Clip Studio
           </Link>
+          <nav className="nav">
+            <Link href="/">New clips</Link>
+            <Link href="/posts">Posts</Link>
+          </nav>
         </header>
         <main className="page">{children}</main>
       </body>

@@ -25,11 +25,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlmodel import Session, select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import db, frames, generations
+from app import db, frames, generations, posts
 from app.files import resolve_data_path
 from app.layout import dump_rect, parse_rect, profile_preset, required_rects, RectError
-from app.models import (Asset, Clip, ClipSpecRow, Export, Generation, Render, StreamerProfile, Vod, new_id,
-                        now_ms)
+from app.models import (Asset, Clip, ClipSpecRow, Export, Generation, Post, Render, StreamerProfile, Vod,
+                        new_id, now_ms)
 from app.schemas import PresetId, Rect
 from app.worker import DEFAULT_DATA_DIR, JobError
 
@@ -77,6 +77,9 @@ class ProfileCreate(_Body):
     campaign_notes: Annotated[str, StringConstraints(max_length=5000)] = ""
     confirmed: bool = False
     rights_confirmed: bool = False
+    # Set up from a VOD's gallery: link that VOD to the new profile if it has
+    # none, so its later generations and the setup page find it.
+    vod_id: Annotated[str, StringConstraints(max_length=64)] | None = None
 
 
 class ProfilePatch(_Body):
@@ -149,6 +152,17 @@ def profile_json(p: StreamerProfile) -> dict[str, Any]:
         "confirmed": p.confirmed,
         "rights_confirmed_at": p.rights_confirmed_at,
     }
+
+
+def _profile_out(s: Session, p: StreamerProfile) -> dict[str, Any]:
+    """profile_json plus ``frames_vod_id``: the newest linked VOD with fetched
+    video, whose frames the setup page shows (null if there is none yet)."""
+    frames_vod = s.exec(
+        select(Vod.id).where(Vod.profile_id == p.id, Vod.id.in_(
+            select(Asset.vod_id).where(Asset.kind.in_(VIDEO_KINDS), Asset.state == "ready")))
+        .order_by(Vod.created_at.desc(), Vod.id.desc())
+    ).first()
+    return profile_json(p) | {"frames_vod_id": frames_vod}
 
 
 # --- frames ---------------------------------------------------------------
@@ -274,18 +288,27 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     def list_profiles() -> dict:
         with sess() as s:
             rows = s.exec(select(StreamerProfile).order_by(StreamerProfile.name, StreamerProfile.id)).all()
-            return {"profiles": [profile_json(p) for p in rows]}
+            return {"profiles": [_profile_out(s, p) for p in rows]}
 
     @app.post("/profiles", status_code=201)
     def create_profile(body: ProfileCreate) -> dict:
         p = StreamerProfile(id=new_id("prf"), name=body.name)
-        _apply(p, body.model_dump(exclude={"name"}) | {
+        _apply(p, body.model_dump(exclude={"name", "vod_id"}) | {
             "face_rect": body.face_rect, "game_rect": body.game_rect})
         _check_profile(p)
         with sess() as s:
+            vod = None
+            if body.vod_id is not None:
+                vod = s.get(Vod, body.vod_id)
+                if vod is None:
+                    raise ApiError(422, "unknown_vod", f"no VOD {body.vod_id!r}")
             s.add(p)
+            if vod is not None and vod.profile_id is None:
+                s.flush()  # the profile row first, for the foreign key
+                vod.profile_id = p.id
+                s.add(vod)
             s.commit()
-        return profile_json(p)
+            return _profile_out(s, p)
 
     @app.get("/profiles/{profile_id}")
     def get_profile(profile_id: str) -> dict:
@@ -293,7 +316,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             p = s.get(StreamerProfile, profile_id)
             if p is None:
                 raise ApiError(404, "not_found", f"no profile {profile_id!r}")
-            return profile_json(p)
+            return _profile_out(s, p)
 
     @app.patch("/profiles/{profile_id}")
     def patch_profile(profile_id: str, body: ProfilePatch) -> dict:
@@ -314,7 +337,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             _check_profile(p)
             s.add(p)
             s.commit()
-            return profile_json(p)
+            return _profile_out(s, p)
 
     # --- generations ------------------------------------------------------
 
@@ -396,6 +419,53 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if path is None or not path.is_file() or (size is not None and path.stat().st_size != size):
             raise ApiError(410, "file_missing", "the file is no longer on disk")
         return path
+
+    # --- posts ------------------------------------------------------------
+
+    @app.post("/clips/{clip_id}/posts", status_code=201)
+    def create_post(clip_id: str, body: posts.PostCreate) -> dict:
+        with sess() as s:
+            if s.get(Clip, clip_id) is None:
+                raise ApiError(404, "not_found", f"no clip {clip_id!r}")
+            if posts.duplicate(s, clip_id, body.url):
+                raise ApiError(409, "duplicate_post", "this clip already has a post with that URL")
+            now = now_ms()
+            p = Post(id=new_id("pst"), clip_id=clip_id, platform=body.platform, url=body.url,
+                     posted_at=body.posted_at if body.posted_at is not None else now,
+                     views=body.views, views_checked_at=None if body.views is None else now, notes=body.notes)
+            s.add(p)
+            s.commit()
+            return posts.post_json(p, posts.ClipInfo(s))
+
+    @app.patch("/posts/{post_id}")
+    def patch_post(post_id: str, body: posts.PostPatch) -> dict:
+        changes = {k: getattr(body, k) for k in body.model_fields_set}
+        for key in posts.NOT_NULL:
+            if key in changes and changes[key] is None:
+                raise ApiError(422, "invalid", f"{key}: may not be null")
+        with sess() as s:
+            p = s.get(Post, post_id)
+            if p is None:
+                raise ApiError(404, "not_found", f"no post {post_id!r}")
+            if "url" in changes and posts.duplicate(s, p.clip_id, changes["url"], exclude_id=p.id):
+                raise ApiError(409, "duplicate_post", "this clip already has a post with that URL")
+            posts.apply_patch(p, changes, now_ms())
+            s.add(p)
+            s.commit()
+            return posts.post_json(p, posts.ClipInfo(s))
+
+    @app.get("/posts")
+    def list_posts(limit: Annotated[int, Query(ge=1, le=200)] = 50,
+                   offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+                   clip_id: Annotated[str | None, Query(max_length=64)] = None) -> dict:
+        with sess() as s:
+            q = select(Post)
+            if clip_id is not None:
+                q = q.where(Post.clip_id == clip_id)
+            rows = s.exec(q.order_by(Post.posted_at.desc(), Post.id.desc()).offset(offset).limit(limit + 1)).all()
+            info = posts.ClipInfo(s)
+            return {"posts": [posts.post_json(p, info) for p in rows[:limit]], "limit": limit, "offset": offset,
+                    "next_offset": offset + limit if len(rows) > limit else None}
 
     @app.get("/vods/{vod_id}/frames")
     def vod_frames(vod_id: str, t: Annotated[str | None, Query(max_length=64)] = None) -> dict:

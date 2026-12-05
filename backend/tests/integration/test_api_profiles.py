@@ -233,6 +233,43 @@ def test_frames_for_unknown_vod_or_vod_without_video(client, data_dir):
     assert_error(client.get("/vods/vod_1/frames"), 409, "no_video")
 
 
+def test_profile_names_its_newest_vod_with_video_for_setup(client, data_dir, section_file):
+    prof = client.post("/profiles", json={"name": "Lacy"}).json()
+    assert prof["frames_vod_id"] is None
+    engine = db.make_engine(data_dir / "app.db")
+    with db.session(engine) as s:
+        s.add(Vod(id="vod_old", profile_id=prof["id"], source_url="https://www.twitch.tv/videos/1",
+                  platform="twitch", state="ready", created_at=1_000))
+        s.add(Vod(id="vod_new_no_video", profile_id=prof["id"], source_url="https://www.twitch.tv/videos/2",
+                  platform="twitch", state="ready", created_at=3_000))
+        s.add(Vod(id="vod_other", source_url="https://www.twitch.tv/videos/3", platform="twitch",
+                  state="ready", created_at=4_000))
+        s.commit()
+    engine.dispose()
+    add_video(data_dir, section_file, vod_id="vod_old", asset_id="sec_old", offset_ms=0)
+    add_video(data_dir, section_file, vod_id="vod_other", asset_id="sec_other", offset_ms=0)
+    assert client.get(f"/profiles/{prof['id']}").json()["frames_vod_id"] == "vod_old"
+
+
+def test_profile_created_from_a_vod_links_it_once(client, data_dir, section_file):
+    """Setup from the gallery banner: the new profile is linked to that VOD (if it has none)."""
+    add_vod(data_dir)
+    add_video(data_dir, section_file, asset_id="sec_a", offset_ms=0)
+    first = client.post("/profiles", json={"name": "Lacy", "vod_id": "vod_1"})
+    assert first.status_code == 201, first.text
+    assert first.json()["frames_vod_id"] == "vod_1"
+    assert "vod_id" not in first.json()
+    # A VOD that already has a profile keeps it.
+    second = client.post("/profiles", json={"name": "Other", "vod_id": "vod_1"}).json()
+    assert second["frames_vod_id"] is None
+    assert client.get(f"/profiles/{first.json()['id']}").json()["frames_vod_id"] == "vod_1"
+
+
+def test_profile_for_unknown_vod_is_rejected_and_not_created(client):
+    assert_error(client.post("/profiles", json={"name": "Lacy", "vod_id": "vod_nope"}), 422, "unknown_vod")
+    assert client.get("/profiles").json()["profiles"] == []
+
+
 def test_audio_asset_is_not_used_for_frames(client, data_dir, section_file):
     add_vod(data_dir)
     add_video(data_dir, section_file, asset_id="aud_a", offset_ms=0, kind="audio")

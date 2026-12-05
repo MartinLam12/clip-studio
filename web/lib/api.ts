@@ -2,6 +2,7 @@
 // Every call goes through the same-origin /api proxy (next.config.ts).
 // Types are hand-written to match backend/app/main.py and generations.py.
 
+import type { Rect } from "./rects";
 import type { Interval } from "./timestamps";
 
 export const API = "/api";
@@ -28,6 +29,8 @@ export type Generation = {
   stage: string;
   counts: { selected: number; ready: number; warning: number; failed: number };
   errors: JobErrorInfo[];
+  /** The streamer profile packaging uses for this generation, if any. */
+  profile: { id: string; name: string; confirmed: boolean } | null;
   created_at: number;
   finished_at: number | null;
 };
@@ -49,12 +52,69 @@ export type ClipItem = {
   export: { id: string; status: string; url: string | null } | null;
 };
 
+export type PresetId = "stacked-facecam" | "talking-head" | "safe-fit-blur";
+
 export type Profile = {
   id: string;
   name: string;
+  face_rect: Rect | null;
+  game_rect: Rect | null;
+  source_width: number | null;
+  source_height: number | null;
+  default_preset: PresetId | null;
+  language: string | null;
+  credit: string;
+  campaign_notes: string;
   confirmed: boolean;
   rights_confirmed_at: number | null;
-  default_preset: string | null;
+  /** Newest VOD linked to this profile with fetched video (for setup frames). */
+  frames_vod_id: string | null;
+};
+
+export type ProfileFields = {
+  name?: string;
+  face_rect?: Rect | null;
+  game_rect?: Rect | null;
+  source_width?: number | null;
+  source_height?: number | null;
+  default_preset?: PresetId | null;
+  credit?: string;
+  campaign_notes?: string;
+  confirmed?: boolean;
+  rights_confirmed?: boolean;
+};
+
+export type Frame = { t_ms: number; asset_id: string; width: number; height: number; image: string };
+
+export type PostClip = {
+  id: string;
+  generation_id: string;
+  status: ClipStatus;
+  rank: number | null;
+  start_ms: number | null;
+  end_ms: number | null;
+  hook_text: string | null;
+  source_url: string | null;
+};
+
+export type Post = {
+  id: string;
+  clip_id: string;
+  platform: string;
+  url: string;
+  posted_at: number;
+  views: number | null;
+  views_checked_at: number | null;
+  notes: string;
+  clip: PostClip | null;
+};
+
+export type PostFields = {
+  platform?: string;
+  url?: string;
+  posted_at?: number;
+  views?: number | null;
+  notes?: string;
 };
 
 export type GenerationRequest = {
@@ -120,6 +180,58 @@ export function getClips(id: string) {
 
 export function listProfiles() {
   return call<{ profiles: Profile[] }>("/profiles");
+}
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+export function getProfile(id: string) {
+  return call<Profile>(`/profiles/${encodeURIComponent(id)}`);
+}
+
+/** `vod_id`: the VOD the setup started from; linked to the new profile if it has none. */
+export function createProfile(fields: ProfileFields & { name: string; vod_id?: string }) {
+  return call<Profile>("/profiles", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(fields) });
+}
+
+export function patchProfile(id: string, fields: ProfileFields) {
+  return call<Profile>(`/profiles/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(fields),
+  });
+}
+
+/** Three frames spread over the VOD's fetched video. */
+export function getFrames(vodId: string) {
+  return call<{ vod_id: string; frames: Frame[] }>(`/vods/${encodeURIComponent(vodId)}/frames`);
+}
+
+/** Every post, newest first (follows the API's pages). */
+export async function listAllPosts(): Promise<Post[]> {
+  const out: Post[] = [];
+  let offset: number | null = 0;
+  while (offset !== null) {
+    const page: { posts: Post[]; next_offset: number | null } = await call(`/posts?limit=200&offset=${offset}`);
+    out.push(...page.posts);
+    offset = page.next_offset;
+  }
+  return out;
+}
+
+export function createPost(clipId: string, fields: PostFields & { platform: string; url: string }) {
+  return call<Post>(`/clips/${encodeURIComponent(clipId)}/posts`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(fields),
+  });
+}
+
+export function patchPost(id: string, fields: PostFields) {
+  return call<Post>(`/posts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(fields),
+  });
 }
 
 /** A backend-relative file URL (/renders/..., /exports/...) as a browser URL. */

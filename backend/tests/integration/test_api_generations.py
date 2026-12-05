@@ -169,6 +169,19 @@ def test_profile_rights_must_be_confirmed(client, session):
     assert json.loads(gen.settings_json)["profile_id"] == prof["id"]
 
 
+def test_generation_shows_its_profile_for_the_setup_banner(client):
+    plain = post(client, body(), key="k-plain").json()
+    assert client.get(f"/generations/{plain['generation_id']}").json()["profile"] is None
+
+    prof = client.post("/profiles", json={"name": "Lacy", "rights_confirmed": True}).json()
+    res = post(client, body(source_url="https://www.twitch.tv/videos/987", overrides={"profile_id": prof["id"]}),
+               key="k-prof").json()
+    shown = client.get(f"/generations/{res['generation_id']}").json()["profile"]
+    assert shown == {"id": prof["id"], "name": "Lacy", "confirmed": False}
+    client.patch(f"/profiles/{prof['id']}", json={"confirmed": True})
+    assert client.get(f"/generations/{res['generation_id']}").json()["profile"]["confirmed"] is True
+
+
 def test_replay_is_not_revalidated(client):
     prof = client.post("/profiles", json={"name": "Lacy", "rights_confirmed": True}).json()
     first = post(client, body(overrides={"profile_id": prof["id"]})).json()

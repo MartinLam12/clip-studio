@@ -108,17 +108,39 @@ export default function GalleryPage() {
         {error && <p className="notice">{error.message} Retrying…</p>}
       </section>
 
+      {gen && <LayoutBanner gen={gen} />}
+
       {gen && clips.length === 0 && <p className="empty">No clips yet.</p>}
       <div className="gallery">
         {clips.map((c) => (
-          <ClipCard key={c.id} clip={c} />
+          <ClipCard key={c.id} clip={c} generationId={id} />
         ))}
       </div>
     </>
   );
 }
 
-function ClipCard({ clip }: { clip: ClipItem }) {
+/** docs/SPEC.md "Streamer layout setup": prompt a one-time setup when the streamer has no confirmed layout. */
+function LayoutBanner({ gen }: { gen: Generation }) {
+  if (gen.profile?.confirmed) return null;
+  const from = `/generations/${gen.id}`;
+  const qs = new URLSearchParams({ vod: gen.vod_id, from }).toString();
+  const href = gen.profile ? `/profiles/${encodeURIComponent(gen.profile.id)}?${qs}` : `/profiles/new?${qs}`;
+  return (
+    <div className="banner" data-testid="layout-banner">
+      <span>
+        {gen.profile
+          ? `${gen.profile.name}'s layout is not confirmed yet, so these clips use the blurred safe fit.`
+          : "Set up this streamer's layout once for better clips."}
+      </span>
+      <Link href={href} className="btn secondary">
+        {gen.profile ? "Check the layout" : "Set up layout"}
+      </Link>
+    </div>
+  );
+}
+
+function ClipCard({ clip, generationId }: { clip: ClipItem; generationId: string }) {
   const s = statusLabel(clip.status);
   const exportReady = clip.export?.status === "ready" && clip.export.url;
   const download = exportReady ? fileUrl(clip.export!.url!) : clip.render ? fileUrl(clip.render.url) : null;
@@ -170,6 +192,13 @@ function ClipCard({ clip }: { clip: ClipItem }) {
                 Post text
               </a>
             )}
+            <Link
+              className="btn secondary"
+              href={`/posts?${new URLSearchParams({ clip: clip.id, generation: generationId })}`}
+              data-testid="log-post"
+            >
+              Log post
+            </Link>
           </div>
         )}
       </div>

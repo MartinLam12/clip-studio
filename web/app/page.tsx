@@ -113,6 +113,13 @@ export default function Home() {
               </option>
             ))}
           </select>
+          <p className="hint profile-links">
+            {selectedProfile ? (
+              <Link href={`/profiles/${encodeURIComponent(selectedProfile.id)}?from=/`}>Edit {selectedProfile.name}'s layout and rights</Link>
+            ) : (
+              <Link href="/profiles/new?from=/">Add a streamer</Link>
+            )}
+          </p>
           {selectedProfile && !selectedProfile.rights_confirmed_at && (
             <p className="notice">Rights are not confirmed on this profile yet, so the API will refuse the request.</p>
           )}

@@ -31,6 +31,9 @@ npm run dev                         # http://127.0.0.1:3000
 npm run typecheck
 npx playwright install chromium     # once
 npm run test:e2e                    # starts its own API + worker (fake network) on :8001 and Next on :3100
+npm run test:unit                   # pure helper tests only (timestamps, layout boxes, return paths); no servers
 ```
+
+Pages: `/` (manual timestamps), `/generations/[id]` (gallery), `/profiles/[id]` (streamer layout setup; `/profiles/new?vod=<id>` creates one), `/posts` (post tracker).
 
 The Playwright backend (`backend/tests/e2e_server.py`) wipes `tmp/e2e/data` on start, maps every Twitch URL to the 60 s fixture and fakes ASR; ffmpeg rendering and export are real. Screenshots go to `tmp/screens/`.
