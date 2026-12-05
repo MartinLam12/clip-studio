@@ -4,14 +4,29 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, createGeneration, listGenerations, listProfiles, type Generation, type Profile } from "@/lib/api";
+import {
+  ApiError,
+  createGeneration,
+  listGenerations,
+  listProfiles,
+  type Generation,
+  type GenerationRequest,
+  type Profile,
+} from "@/lib/api";
 import { statusLabel } from "@/lib/status";
 import { formatTime, MAX_INTERVALS, parseIntervals } from "@/lib/timestamps";
 
 const EXAMPLE = "1:02:03 - 1:02:40 he did not see that coming\n2:15:00 - 2:15:45";
 
+type Mode = "auto" | "manual";
+const TABS: { mode: Mode; label: string }[] = [
+  { mode: "auto", label: "Generate" },
+  { mode: "manual", label: "Clip these timestamps" },
+];
+
 export default function Home() {
   const router = useRouter();
+  const [mode, setMode] = useState<Mode>("auto");
   const [url, setUrl] = useState("");
   const [times, setTimes] = useState("");
   const [permission, setPermission] = useState(false);
@@ -40,18 +55,18 @@ export default function Home() {
     e.preventDefault();
     const problems: string[] = [];
     if (!url.trim()) problems.push("Paste a Twitch VOD URL");
-    problems.push(...parsed.errors);
+    if (mode === "manual") problems.push(...parsed.errors);
     if (!permission) problems.push("Confirm you have permission to clip this VOD");
     setErrors(problems);
     if (problems.length) return;
 
-    const req = {
+    const base = {
       source_url: url.trim(),
       permission_confirmed: true,
-      mode: "manual" as const,
-      intervals: parsed.intervals,
       ...(profileId ? { overrides: { profile_id: profileId } } : {}),
     };
+    const req: GenerationRequest =
+      mode === "auto" ? { ...base, mode: "auto" } : { ...base, mode: "manual", intervals: parsed.intervals };
     const payload = JSON.stringify(req);
     if (keyFor.current?.payload !== payload) keyFor.current = { payload, key: crypto.randomUUID() };
 
@@ -71,16 +86,41 @@ export default function Home() {
     <>
       <h1>Make clips from a Twitch VOD</h1>
       <section className="panel">
-        <div className="tabs" role="tablist">
-          <button type="button" className="tab" role="tab" aria-selected="false" disabled title="Auto-detection arrives in Week 3">
-            Generate (coming soon)
-          </button>
-          <button type="button" className="tab" role="tab" aria-selected="true">
-            Clip these timestamps
-          </button>
+        <div className="tabs" role="tablist" aria-label="How to pick clips">
+          {TABS.map((t) => (
+            <button
+              key={t.mode}
+              type="button"
+              className="tab"
+              role="tab"
+              id={`tab-${t.mode}`}
+              aria-selected={mode === t.mode}
+              aria-controls="generation-form"
+              tabIndex={mode === t.mode ? 0 : -1}
+              onClick={() => {
+                setMode(t.mode);
+                setErrors([]);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                const next = TABS[(TABS.findIndex((x) => x.mode === t.mode) + 1) % TABS.length];
+                setMode(next.mode);
+                setErrors([]);
+                document.getElementById(`tab-${next.mode}`)?.focus();
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
-        <form onSubmit={submit} noValidate>
+        <form id="generation-form" role="tabpanel" aria-labelledby={`tab-${mode}`} onSubmit={submit} noValidate>
+          {mode === "auto" && (
+            <p className="hint intro">
+              Paste a VOD and click Generate. Clip Studio finds up to 12 moments from audio and chat, ranks them, and renders
+              them. It never pads the list with weak moments.
+            </p>
+          )}
           <label htmlFor="source-url">Twitch VOD URL</label>
           <input
             id="source-url"
@@ -92,15 +132,28 @@ export default function Home() {
             onChange={(e) => setUrl(e.target.value)}
           />
 
-          <label htmlFor="timestamps">
-            Timestamps <span className="hint">one clip per line: start - end, then optional hook text (up to {MAX_INTERVALS} clips, 1–90 s each)</span>
-          </label>
-          <textarea id="timestamps" placeholder={EXAMPLE} value={times} onChange={(e) => setTimes(e.target.value)} spellCheck={false} />
-          {parsed.intervals.length > 0 && (
-            <div className="preview" aria-live="polite">
-              {parsed.intervals.length} clip{parsed.intervals.length === 1 ? "" : "s"}:{" "}
-              {parsed.intervals.map((iv) => `${formatTime(iv.start_ms)}–${formatTime(iv.end_ms)}`).join(", ")}
-            </div>
+          {mode === "manual" && (
+            <>
+              <label htmlFor="timestamps">
+                Timestamps{" "}
+                <span className="hint">
+                  one clip per line: start - end, then optional hook text (up to {MAX_INTERVALS} clips, 1–90 s each)
+                </span>
+              </label>
+              <textarea
+                id="timestamps"
+                placeholder={EXAMPLE}
+                value={times}
+                onChange={(e) => setTimes(e.target.value)}
+                spellCheck={false}
+              />
+              {parsed.intervals.length > 0 && (
+                <div className="preview" aria-live="polite">
+                  {parsed.intervals.length} clip{parsed.intervals.length === 1 ? "" : "s"}:{" "}
+                  {parsed.intervals.map((iv) => `${formatTime(iv.start_ms)}–${formatTime(iv.end_ms)}`).join(", ")}
+                </div>
+              )}
+            </>
           )}
 
           <label htmlFor="profile">Streamer layout</label>
@@ -142,7 +195,7 @@ export default function Home() {
 
           <div className="actions">
             <button type="submit" className="btn" disabled={submitting}>
-              {submitting ? "Starting…" : "Clip these timestamps"}
+              {submitting ? "Starting…" : mode === "auto" ? "Generate" : "Clip these timestamps"}
             </button>
           </div>
         </form>
@@ -160,7 +213,8 @@ export default function Home() {
                 <Link href={`/generations/${encodeURIComponent(g.id)}`}>
                   <span className="url">{g.source_url ?? g.vod_id}</span>
                   <span className="hint">
-                    {g.counts.ready}/{g.counts.selected} clips · {new Date(g.created_at).toLocaleString()}
+                    {g.mode === "auto" ? "Auto" : "Timestamps"} · {g.counts.ready}/{g.counts.selected} clips ·{" "}
+                    {new Date(g.created_at).toLocaleString()}
                   </span>
                   <span className={`badge ${s.tone}`}>{s.label}</span>
                 </Link>

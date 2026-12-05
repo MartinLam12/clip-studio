@@ -110,7 +110,12 @@ export default function GalleryPage() {
 
       {gen && <LayoutBanner gen={gen} />}
 
-      {gen && clips.length === 0 && <p className="empty">No clips yet.</p>}
+      {gen && clips.length === 0 && (
+        <p className="empty" data-testid="no-clips">
+          {emptyMessage(gen)}
+        </p>
+      )}
+      {gen?.mode === "auto" && clips.length > 0 && <p className="hint">Ranked best first.</p>}
       <div className="gallery">
         {clips.map((c) => (
           <ClipCard key={c.id} clip={c} generationId={id} />
@@ -118,6 +123,13 @@ export default function GalleryPage() {
       </div>
     </>
   );
+}
+
+function emptyMessage(gen: Generation): string {
+  if (gen.state === "empty") return "No moment scored above the threshold, so no clips were made. Nothing was padded.";
+  if (isFinal(gen.state)) return "No clips were made.";
+  if (gen.mode === "auto") return "Finding the best moments. Clips appear here as they finish.";
+  return "No clips yet.";
 }
 
 /** docs/SPEC.md "Streamer layout setup": prompt a one-time setup when the streamer has no confirmed layout. */

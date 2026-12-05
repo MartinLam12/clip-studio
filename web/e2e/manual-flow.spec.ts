@@ -29,7 +29,8 @@ test("T23 manual flow: 5 timestamps give 5 downloadable clips", async ({ page, r
 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Make clips from a Twitch VOD" })).toBeVisible();
-  await expect(page.getByText("Nothing yet.")).toBeVisible();
+  await page.getByRole("tab", { name: "Clip these timestamps" }).click();
+  await expect(page.getByRole("tab", { name: "Clip these timestamps" })).toHaveAttribute("aria-selected", "true");
   await shoot(page, "w2u1-home");
 
   // Client-side checks name the problems and send nothing.
@@ -115,7 +116,7 @@ test("T23 manual flow: 5 timestamps give 5 downloadable clips", async ({ page, r
   await page.goto("/");
   const row = page.locator(".history a").first();
   await expect(row).toHaveAttribute("href", `/generations/${generationId}`);
-  await expect(row).toContainText("5/5 clips");
+  await expect(row).toContainText("Timestamps · 5/5 clips");
   await expect(row).toContainText("Completed");
   await shoot(page, "w2u1-home-recent");
 });

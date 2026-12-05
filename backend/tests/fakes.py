@@ -143,8 +143,9 @@ class FakeTranscriber:
 
 
 def fake_stages(media: dict, *, transcriber=None, render=None, chat=None,
-                duration_s: int = VOD_S) -> tuple[FakeYtDlp, dict]:
-    yt = FakeYtDlp(media, duration_s=duration_s)
+                duration_s: int = VOD_S, yt=None) -> tuple[FakeYtDlp, dict]:
+    """The pipeline stages without the network. ``yt`` replaces the default FakeYtDlp."""
+    yt = yt or FakeYtDlp(media, duration_s=duration_s)
     return yt, {
         "ingest": IngestStage(chat=chat or NoChat(), run=yt, disk_reserve_bytes=0),
         "analyze": AnalyzeStage(transcriber),

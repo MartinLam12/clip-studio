@@ -117,13 +117,16 @@ export type PostFields = {
   notes?: string;
 };
 
-export type GenerationRequest = {
+type RequestBase = {
   source_url: string;
   permission_confirmed: boolean;
-  mode: "manual";
-  intervals: Interval[];
   overrides?: { profile_id: string };
 };
+
+/** Manual: your timestamps. Auto: the scorer picks up to 12 ranked moments. */
+export type GenerationRequest =
+  | (RequestBase & { mode: "manual"; intervals: Interval[] })
+  | (RequestBase & { mode: "auto" });
 
 export class ApiError extends Error {
   constructor(

@@ -23,6 +23,7 @@ export function statusLabel(state: string): { label: string; tone: string } {
 
 const STAGES: Record<string, string> = {
   ingest: "Downloading audio and chat",
+  analyze: "Finding the best moments",
   transcribe: "Transcribing",
   package: "Fetching video and laying out clips",
   render: "Rendering clips",
