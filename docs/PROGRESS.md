@@ -1313,3 +1313,38 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
   - I could not run the system `unzip`/`zipinfo` (not permitted in this run). The ZIP was checked with Python's `testzip` and the hand-written central-directory parse in e2e only, so macOS Archive Utility on data-descriptor entries is untested.
   - If the client disconnects mid-stream, Starlette may skip the background task; the open files are then closed by garbage collection.
   - Clips with `review_state=rejected` are still included (the spec says review_state never gates rendering; it is silent on download-all).
+
+## 2026-12-07 W5-R1
+- **Changed.** This run finished the partial work in commit 976c713 ("autobuild: partial work before usage limit").
+  - Backend: the cancel and retry endpoints the spec lists did not exist yet, so the task added them.
+    - `POST /generations/{id}/cancel` cancels pending jobs and flags running ones. Ready clips keep their video. The generation reports `running` with stage `cancelling` until a flagged job ends.
+    - If a flagged job finishes anyway, its publish wins, but the jobs it queued are cancelled (`Worker._after_cancelled_success`).
+    - `POST /generations/{id}/retry` retries the latest failed or interrupted attempts. It skips renders of old revisions and exports of renders that are no longer the clip's video. It re-queues clips that never started. It restarts a generation whose shared VOD ingest failed.
+    - `POST /jobs/{id}/retry` now accepts package jobs (per-clip regenerate of a clip that never got a spec). It refuses with 409 in a cancelled generation.
+    - New fields: `generation.retryable`, and `clips[].retry` = `{job_id, stage}`.
+  - Gallery:
+    - "Cancel" (red, asks to confirm) while the generation is active; hidden while cancelling.
+    - "Retry failed" when the generation has ended, is not cancelled, and `retryable` is true.
+    - "Regenerate" (or "Retry export") on each clip with a retryable job.
+    - Action errors appear in an alert, and polling restarts after every action.
+- **Tests.**
+  - `backend/tests/integration/test_api_gen_control.py`: 18 tests.
+  - `web/e2e/gallery-actions.spec.ts`: two mocked-API flows and one real cancel through the /api proxy.
+  - Backend: 996 passed. Web: typecheck ok, unit 26 passed, e2e 36 passed.
+- **Checks.** I opened these screenshots in tmp/screens/:
+  - `w5r1-gallery-running-{desktop,phone}.png`
+  - `w5r1-gallery-cancelling-{desktop,phone}.png`
+  - `w5r1-gallery-cancelled-desktop.png`
+  - `w5r1-gallery-partial-{desktop,phone}.png`
+
+  At phone width the action buttons wrap under the status, with no overflow. Cancelled clips show "No video".
+- **Review** (subagent). Fixed:
+  - Retry vs cancel race. Python's sqlite3 opens a transaction only at the first write, so a cancel that committed between the retry's check and its insert was undone. Both retries now take the write lock with a guarded `UPDATE generations … WHERE cancel_requested = 0` (`generations.lock_if_not_cancelled`). The test fails without the fix.
+  - A duplicate generation retry returned 500; it now returns 409 `wrong_state`.
+  - A flagged analysis that failed anyway stored `failed`; it now stores `cancelled`.
+  - The Cancel button stayed visible during "cancelling".
+  - The real-API e2e test could flake on a reused VOD; it now uses a fresh VOD id per run.
+  - Not added: a test that a retried transcribe reuses cached ASR windows. That comes from the existing input-hash cache (T16/T33), not from new code.
+- **Uncertain.**
+  - Killing the process group and removing partial output on cancel is T43 (W6-C1). This task only sets the flag.
+  - "Retry failed" is offered only once the generation has ended. While it is running, the per-clip buttons are the way to retry one item.
