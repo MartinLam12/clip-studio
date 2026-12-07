@@ -22,6 +22,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W3-F1) The `candidates(vod_id, analysis_revision)` index suggests candidates are shared per VOD and revision. But weights and threshold are per generation, so each auto generation writes its own candidate rows (IDs derived from generation + moment). Unselected candidates get `rejection_reason = "not_selected"`. Proposal: say whether candidates are per generation, or bump `analysis_revision` when the analysis settings change.
 - (W4-X1) The outro rule with the task's phrase list does not demote clips 5 or 8 on VOD 2949545691: neither clip says any listed phrase (see the 2026-12-07 W4-X1 entry). Proposal, to decide by you, since it is fitted to one VOD: add "about to get off", "wrap this up", "very tired", "i'm exhausted" (and maybe "raiding"). With those added, a replay demotes 5 and 8 past the cap and keeps 1, 2, 4. You can try it now without a code change via `CLIPSTUDIO_SIGNOFF_PHRASES`. Also open: whether "transcript window" should mean the clip's own words (as built) or each candidate's own ±60 s window, and whether a demoted clip may fall past the cap of 12 (as built) or must always be kept.
 - (W4-X2) "Moment scoring > Bin" says "Chat: messages per bin" and does not mention the bot/command filter that is now built. Proposal: add "excluding bot accounts (`CLIPSTUDIO_CHAT_BOTS`) and messages starting with "!"" to that row. Also open: Twitch alert texts with no bot sender (Hype Train, "gifted", "subscribed": 169 on VOD 2949545691) are not filtered. They may come from a bot account, which only a fresh chat download (now with senders) can show.
+- (W4-X3) "Moment scoring > Select" says the second deduplication reruns the IoU rule and does not mention the near-duplicate rule that is now built. Proposal: add "and drops a clip that overlaps a higher-ranked selected clip by more than 5 s (`CLIPSTUDIO_MAX_OVERLAP_S`; empty turns it off), tuned on one VOD (2949545691)". Note that with clips of 10 s or more, IoU ≥ 0.5 always means more than 5 s of overlap, so at the default the IoU rule no longer changes any result.
 
 ## 2026-12-03 W1-X1
 
@@ -1004,3 +1005,37 @@ Chat signal ignores bots and commands (`app/analysis/chat_filter.py`, used by `a
   - **Uncertain, and the main gap:** the cached chat (30,118 messages) was downloaded before this change and has **no senders**, so the bot rule could not run on it. Only the "!" rule ran (90 messages dropped: !title, !spam, !watchtime, …). The task names no chat download, so I did not fetch it again. A fresh ingest of the VOD (after removing it, by you) would show what the bot rule does here. There are 169 alert-like texts (Hype Train 8, "gifted" 98, "subscribed" 63), and they may come from a bot.
   - Not verified live: that Twitch's persisted query returns `commenter.login`. If it returns only `displayName`, that is used lowercased, which matches for these bots.
 - **Review** (subagent). It found no bugs. Fixed: the chat schema is bumped to 2 and the summary says `senders_recorded`, so an old file isn't mistaken for "no bots". Added the end-to-end test showing messages are actually dropped. Kept: no chat download again (see above).
+
+## 2026-12-07 W4-X3
+
+Near-duplicate rule (`app/analysis/select.py`, read in `app/analyze_stage.py`).
+
+- **The rule.** In the second deduplication, which runs after refinement and the outro penalty, a clip is rejected if it overlaps any clip already selected by more than `max_overlap_ms` (default 5,000 ms). This is in addition to the IoU ≥ 0.5 rule. Exactly 5 s of overlap stays. Only selected clips count, so a rejected clip doesn't block the clips after it, and it frees its slot under the cap of 12. The outro penalty runs first, so when an outro clip overlaps a clean one, the outro clip is the one dropped.
+- **Setting.** `CLIPSTUDIO_MAX_OVERLAP_S`, in seconds and ≥ 0. Set but empty turns the rule off. Any other value fails the analyze job with `bad_setting` before signals or ASR run. The value a run used is stored in `selection.analysis.settings.max_overlap_ms`, which is null when the rule is off. README lists the variable.
+- **Tests.** `tests/unit/test_near_dup.py` has 32 cases:
+  - parsing the setting
+  - `overlap_ms`
+  - the 2:52:12–2:53:32 stretch from VOD 2949545691, using the stored refined intervals of clips 1, 2, 4 and 5
+  - the 5 s boundary on both sides, and gap, touching, 3 s and 12 s overlaps
+  - only selected clips count
+  - the lower rank is rejected even when it comes earlier in time
+  - threshold, off, and 0
+  - IoU still applies with the rule off
+  - bad arguments
+  - overlap measured after refinement: raw candidates that overlap by 10 s snap to one shared sentence break and both stay
+  - the cap slot is freed
+  - the interaction with the outro rule
+
+  `test_auto_pipeline.py` now also checks that the env value reaches `select()` and is recorded (empty → null, 12.5 → 12,500), and that a bad value fails with no ASR and no signals asset. **841 backend tests pass.**
+- **Re-run on VOD 2949545691** (`tmp/w4x3/rerun.py`, read-only on the DB). It uses the cached signals asset and the 10 cached words assets of `gen_02e7f3b8f659288a`; no ASR window was missing. With the rule off, the replay first reproduces ranks 1–12 exactly. **Of clips 1, 2, 4 and 5, clips 1 and 4 survive.**
+  - #2 overlaps #1 by 16.4 s and is dropped.
+  - #5 overlaps #4 by 9.1 s and is dropped.
+  - #4 overlaps #2 by 10.7 s, but #2 is not selected. #4 ends 4.3 s before #1 starts, so it stays.
+  - New ranks: 1, 3, 4, 6, 7, 8, 9, 10, 11 and 12 move up. Two new clips fill ranks 11–12: 1:50:01–1:50:34 (score 1.74) and 1:38:17–1:38:47 (1.64). The second ends 25 s before old #10 starts.
+  - With a 10 s limit, #5 survives as well; with 0 s, the result is the same as with 5 s.
+  - Uncertain: the replay uses the cached signals from before the W4-X2 chat filter. W4-X2 showed that this changes no rank here.
+- **Review** (subagent). It found no bugs in the rule. Fixed:
+  - The setting was read only after ASR, and a bad value raised a plain `ValueError`. It is now checked up front and fails as `bad_setting`.
+  - Added the integration tests that check the setting reaches `select()`.
+
+  Not done: SPEC.md is not edited, because the task didn't ask for it. The rule is recorded under Spec proposals instead.
