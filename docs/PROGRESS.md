@@ -1348,3 +1348,25 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
 - **Uncertain.**
   - Killing the process group and removing partial output on cancel is T43 (W6-C1). This task only sets the flag.
   - "Retry failed" is offered only once the generation has ended. While it is running, the per-clip buttons are the way to retry one item.
+
+## 2026-12-07 W6-C1
+- **Changed.** Test only: `backend/tests/integration/test_cancel_mid_render.py` (T43). No app code changed. The cancel path was already in place from W1-J1 and W5-R1: the heartbeat sets the job's cancel event, `proc.run` stops the process group (TERM, then KILL), the renderer removes its partial file, and the worker removes `tmp/{job_id}/`.
+- **What T43 does.**
+  - Runs a manual generation with two clips through the API and an in-process worker. Network and ASR are faked; ffmpeg, the render stage and the export stage are real.
+  - Clip A renders until it is ready.
+  - While clip B's ffmpeg is writing `video.partial.mp4`, the test calls `POST /generations/{id}/cancel`.
+- **What T43 checks.**
+  - B's process group exits within one heartbeat plus 2.5 s.
+  - The render stage saw `ffmpeg cancelled`, so ffmpeg was cut short. It was not just the pre-publish check catching the cancel.
+  - `tmp/{job_id}` and every `*.partial*` file are gone, and nothing is published under B's clip folder.
+  - B's job, render and clip are all `cancelled`, the generation is `cancelled`, and no job is left pending or running.
+  - A's render file still downloads with the right SHA-256, a Range request returns 206, and download-all's ZIP holds A's video.
+- **Checks.**
+  - Backend: 997 passed. The new test passed 3 runs out of 3.
+  - Mutation check: with `proc.run`'s cancel check disabled, T43 fails.
+  - No render or UI changes, so no verify-render run and no screenshots.
+- **Review** (subagent). It found that the first version of the test would still pass if cancel never reached ffmpeg. Two reasons: the pre-publish cancel check marks B cancelled anyway, and `group_alive` was only checked after `proc.run`'s cleanup. Fixed: the test now checks the group dies while the job is still running and records the `Cancelled` message. Also fixed a small race when reading the pgid file. The reviewer found no defect in the cancel path itself.
+- **Uncertain.**
+  - Stopping new jobs also cancels a ready clip's export if it has not started. In T43 clip A ends ready but never reaches outbox/. Per-clip retry is refused in a cancelled generation (W5-R1), so the only way to get A's video is a download. This follows "stop new jobs", but you may want ready clips' exports to finish.
+  - After ffmpeg exits, output validation (ffprobe plus a decode check) does not watch the cancel event. A cancel in that window is honoured at the pre-publish check instead.
+  - In production the heartbeat is every 10 s, so a cancel can take up to about 15 s to stop ffmpeg (10 s heartbeat plus 5 s TERM grace).
