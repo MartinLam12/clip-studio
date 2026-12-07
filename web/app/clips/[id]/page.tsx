@@ -30,6 +30,7 @@ import {
   PRESET_LABELS,
   sourceBounds,
   textLength,
+  trimmedLength,
   wordRows,
   type ClipSpec,
   type Edits,
@@ -70,7 +71,8 @@ export default function ClipEditorPage() {
   const [base, setBase] = useState<{ revision: number; spec: ClipSpec } | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
-  const [stale, setStale] = useState<string | null>(null);
+  // After a 409: the message, and the revision that is current now (null if it could not be read).
+  const [stale, setStale] = useState<{ text: string; revision: number | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
 
@@ -152,15 +154,19 @@ export default function ClipEditorPage() {
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(0, "error", String(e));
       if (err.status === 409 && err.code === "stale_revision") {
-        // Nothing was stored: keep every edit in the form.
-        const d = await load().catch(() => null);
-        const cur = d?.current_revision ?? detail?.current_revision;
-        setStale(
-          cur
+        // Nothing was stored: keep every edit in the form. Read the current
+        // revision directly (load() may drop its answer if a poll is newer).
+        load().catch(() => null);
+        const cur = await getClip(id)
+          .then((d) => d.current_revision)
+          .catch(() => null);
+        setStale({
+          revision: cur,
+          text: cur
             ? `Revision ${cur} was saved while you were editing revision ${baseRevision}. Your edits are still here. ` +
-                `Saving yours replaces revision ${cur} completely, including anything changed there.`
+              `Saving yours replaces revision ${cur} completely, including anything changed there.`
             : err.message,
-        );
+        });
       } else {
         setErrors([err.message]);
       }
@@ -185,6 +191,16 @@ export default function ClipEditorPage() {
       setSaved(`${message} The page could not refresh; reload it to see the render.`);
     } finally {
       setSaving(false);
+    }
+  }
+
+  /** Drop the form's edits and start again from whatever revision is current now. */
+  async function reloadLatest() {
+    try {
+      const d = await load();
+      if (d) startFrom(d);
+    } catch (e) {
+      setErrors([e instanceof ApiError ? e.message : String(e)]);
     }
   }
 
@@ -266,22 +282,27 @@ export default function ClipEditorPage() {
                 save(base.revision);
               }}
             >
-              <TrimFields base={base.spec} video={video} form={form} onChange={change} />
-              <HookField form={form} onChange={change} />
-              <PresetField base={base.spec} layout={layout} form={form} onChange={change} />
-              <WordsField base={base.spec} form={form} onChange={change} />
+              {/* Locked while saving: the form is reset from the saved spec afterwards, which would drop anything typed meanwhile. */}
+              <fieldset className="bare" disabled={saving} data-testid="edit-fields">
+                <TrimFields base={base.spec} video={video} form={form} onChange={change} />
+                <HookField form={form} onChange={change} />
+                <PresetField base={base.spec} layout={layout} form={form} onChange={change} />
+                <WordsField base={base.spec} form={form} onChange={change} />
+              </fieldset>
 
               {stale && (
                 <div className="errors stale" role="alert" data-testid="stale">
-                  <p>{stale}</p>
-                  <div className="actions">
-                    <button type="button" className="btn" disabled={saving} onClick={() => save(detail.current_revision!)}>
-                      Save mine as revision {(detail.current_revision ?? 0) + 1}
-                    </button>
-                    <button type="button" className="btn secondary" disabled={saving} onClick={() => startFrom(detail)}>
-                      Load revision {detail.current_revision} (drop my edits)
-                    </button>
-                  </div>
+                  <p>{stale.text}</p>
+                  {stale.revision !== null && (
+                    <div className="actions">
+                      <button type="button" className="btn" disabled={saving} onClick={() => save(stale.revision!)}>
+                        Save mine as revision {stale.revision + 1}
+                      </button>
+                      <button type="button" className="btn secondary" disabled={saving} onClick={() => reloadLatest()}>
+                        Load revision {stale.revision} (drop my edits)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
               {errors.length > 0 && (
@@ -361,6 +382,7 @@ function TrimFields({ base, video, form, onChange }: FieldProps & { base: ClipSp
   const orig = clipRange(base);
   const start = parseTime(form.start);
   const end = parseTime(form.end);
+  const length = trimmedLength(base, editsOf(form));
   const nudge = (key: "start" | "end", ms: number | null, by: number) => {
     if (ms === null) return;
     onChange({ [key]: formatTime(Math.min(max_ms, Math.max(min_ms, ms + by))) });
@@ -392,7 +414,7 @@ function TrimFields({ base, video, form, onChange }: FieldProps & { base: ClipSp
         })}
       </div>
       <p className="hint" data-testid="trim-length">
-        {start !== null && end !== null && end > start ? `Length ${((end - start) / 1000).toFixed(1)} s` : "Enter a start and an end"}
+        {length !== null ? `Length ${(length / 1000).toFixed(1)} s` : "Enter a start and an end"}
       </p>
     </fieldset>
   );
@@ -494,7 +516,7 @@ function History({ detail, dirty, busy, onRevert }: { detail: ClipDetail; dirty:
                 <div className="hint">
                   {s.preset ? PRESET_LABELS[s.preset] : "?"}
                   {s.start_ms !== null && s.end_ms !== null && ` · ${formatTime(s.start_ms)}–${formatTime(s.end_ms)}`}
-                  {` · ${(s.length_ms / 1000).toFixed(1)} s · ${s.words} words`}
+                  {` · ${(s.length_ms / 1000).toFixed(1)} s · ${s.words} ${s.words === 1 ? "word" : "words"}`}
                   {s.hook_text ? ` · “${s.hook_text}”` : " · no hook"}
                 </div>
               </div>

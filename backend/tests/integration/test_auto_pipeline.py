@@ -128,7 +128,9 @@ def test_t32_completed(completed):
 
     clips = client.get(f"/generations/{gen_id}/clips").json()["clips"]
     assert [c["rank"] for c in clips] == [1, 2]
-    assert sorted((c["start_ms"], c["end_ms"]) for c in clips) == EXPECTED
+    # The gallery shows each clip's current spec range (W5-E2), which packaging's
+    # edge-silence trim (W4-T1) can move: clip 1's silent first 200 ms is cut.
+    assert sorted((c["start_ms"], c["end_ms"]) for c in clips) == [(200, 20_000), EXPECTED[1]]
     for c in clips:
         # No profile: blurred safe fit, which is labelled; still a valid video.
         assert c["status"] == "needs_attention"

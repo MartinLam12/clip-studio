@@ -72,7 +72,9 @@ test("T34 auto flow: one click gives ranked downloadable clips", async ({ page, 
   await expect(cards).toHaveCount(2);
   // Ranks are deterministic (T29), so the order is pinned.
   const labels = await cards.evaluateAll((els) => els.map((e) => e.querySelector(".meta span")!.textContent!));
-  expect(labels).toEqual(["#1 · 0:00–0:20", "#2 · 1:27.5–1:57.5"]);
+  // Card times are the current spec's range (W5-E2): packaging's edge-silence
+  // trim (W4-T1) starts clip 1 at 0.2 s rather than the selected 0:00.
+  expect(labels).toEqual(["#1 · 0:00.2–0:20", "#2 · 1:27.5–1:57.5"]);
 
   // Each download serves an MP4.
   const downloads = page.getByTestId("download");

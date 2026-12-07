@@ -937,6 +937,14 @@ div.errors .actions {
   padding: 0;
 }
 
+/* A fieldset used only to disable its fields together. */
+fieldset.bare {
+  border: none;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
 .field-group legend {
   font-size: 16px;
   font-weight: 600;

@@ -243,8 +243,9 @@ def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
             "id": clip.id,
             "rank": item["rank"],
             "status": clip.status,
-            "start_ms": item["start_ms"],
-            "end_ms": item["end_ms"],
+            # The current spec's range once packaged (an editor trim moves it), else the selection's.
+            "start_ms": spec["segments"][0]["source_in_ms"] if spec else item["start_ms"],
+            "end_ms": spec["segments"][-1]["source_out_ms"] if spec else item["end_ms"],
             "hook_text": hook,
             "preset": spec["preset"]["id"] if spec else None,
             "revision": clip.current_revision,

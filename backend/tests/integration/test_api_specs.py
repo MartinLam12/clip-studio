@@ -197,6 +197,9 @@ def test_new_revision_renders_and_old_video_stays_playable(client, engine, ready
     gallery = client.get("/generations/gen_0/clips").json()["clips"]
     assert gallery[0]["render"]["url"] == old_url and gallery[0]["revision"] == 2
     assert gallery[0]["error"] is None
+    # The card's times follow the current revision's trim, as its hook text does.
+    seg = ready_clip["spec"]["segments"][0]
+    assert (gallery[0]["start_ms"], gallery[0]["end_ms"]) == (seg["source_in_ms"], 3_500)
 
 
 def test_unfinished_renders_of_older_revisions_are_stopped(client, engine, ready_clip):

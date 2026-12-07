@@ -74,6 +74,8 @@ export const MAX_FRAMES = 90 * FPS;
 export const MAX_HOOK_TEXT = 40;
 export const MAX_WORD_TEXT = 100;
 const HOOK_FONT_PX = 58;
+/** Slack outside the file's video frames that the server accepts (backend edits.HALF_FRAME_MS). */
+export const HALF_FRAME_MS = 17;
 const STACK_SEAM = 0.38;
 const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
@@ -117,7 +119,10 @@ export type VideoRange = { start_ms: number; end_ms: number } | null;
 export function sourceBounds(spec: ClipSpec, video: VideoRange = null): { min_ms: number; max_ms: number } {
   const lo = spec.source.offset_ms;
   const hi = lo + spec.source.duration_ms;
-  return video ? { min_ms: Math.max(lo, video.start_ms), max_ms: Math.min(hi, video.end_ms) } : { min_ms: lo, max_ms: hi };
+  // Half a frame of slack, as the packager and the server allow (edits.HALF_FRAME_MS).
+  return video
+    ? { min_ms: Math.max(lo, video.start_ms - HALF_FRAME_MS), max_ms: Math.min(hi, video.end_ms + HALF_FRAME_MS) }
+    : { min_ms: lo, max_ms: hi };
 }
 
 export function hookText(spec: ClipSpec): string {
@@ -201,6 +206,13 @@ function trimSegments(base: ClipSpec, edits: Edits): Segment[] | null {
   return segs.every((s) => s.source_out_ms > s.source_in_ms) ? segs : null;
 }
 
+/** Output length of the trimmed clip in ms, or null if the trim is not valid. */
+export function trimmedLength(base: ClipSpec, edits: Edits): number | null {
+  if (!Number.isInteger(edits.start_ms) || !Number.isInteger(edits.end_ms)) return null;
+  const segs = trimSegments(base, edits);
+  return segs ? segs.reduce((a, s) => a + s.source_out_ms - s.source_in_ms, 0) : null;
+}
+
 /** Base words placed on the trimmed segments; words with no time left are dropped. */
 function placeWords(base: ClipSpec, segs: Segment[]): { index: number; word: Word }[] {
   const byId = new Map(segs.map((s, i) => [s.id, { seg: s, old: base.segments[i] }]));
@@ -248,13 +260,31 @@ export function applyEdits(base: ClipSpec, edits: Edits, layout: LayoutInfo, vid
   if (!okTimes) errors.push("Start and end must be times like 1:02:03.5");
   else if (edits.start_ms < min_ms) errors.push(`The start can't be before ${fmt(min_ms)} (where this clip's video begins)`);
   else if (edits.end_ms > max_ms) errors.push(`The end can't be after ${fmt(max_ms)} (where this clip's video ends)`);
-  else if (edits.end_ms <= edits.start_ms) errors.push("The end must be after the start");
+  // "End after start" only holds for one segment: with several, the first
+  // segment's start may lie after the last one's end in source time (segments
+  // play in list order, not source order).
+  const single = base.segments.length === 1;
+  const backwards = okTimes && single && edits.end_ms <= edits.start_ms;
+  if (backwards) errors.push("The end must be after the start");
   const segs = okTimes ? trimSegments(base, edits) : null;
-  if (okTimes && edits.end_ms > edits.start_ms && !segs) errors.push("The trim removes a whole segment");
+  if (okTimes && !backwards && !segs) errors.push("The trim removes a whole segment");
   if (segs) {
     const length = segs.reduce((a, s) => a + s.source_out_ms - s.source_in_ms, 0);
     const frames = msToFrame(length);
     if (frames < MIN_FRAMES || frames > MAX_FRAMES) errors.push(`A clip must be 1 to 90 seconds long (this one is ${length / 1000} s)`);
+    // The server's other segment rules (schemas.ClipSpec, timeline.build_timeline):
+    // every segment keeps at least one frame on the cumulative 30 fps grid, and no
+    // two segments overlap in source time.
+    let cum = 0;
+    for (const s of segs) {
+      const before = msToFrame(cum);
+      cum += s.source_out_ms - s.source_in_ms;
+      if (msToFrame(cum) <= before) errors.push(`The trim leaves less than one frame of a cut (${s.id})`);
+    }
+    const bySource = [...segs].sort((a, b) => a.source_in_ms - b.source_in_ms);
+    for (let i = 1; i < bySource.length; i++) {
+      if (bySource[i].source_in_ms < bySource[i - 1].source_out_ms) errors.push(`The trim makes ${bySource[i].id} overlap ${bySource[i - 1].id}`);
+    }
     spec.segments = segs;
   }
   const length = spec.segments.reduce((a, s) => a + s.source_out_ms - s.source_in_ms, 0);

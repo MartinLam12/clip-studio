@@ -165,11 +165,51 @@ test("trim limits follow the file's video frames when known", () => {
   const b = base();
   b.source.offset_ms = 5_000; // a section file starting at 5 s whose video starts 1.2 s in
   const video = { start_ms: 6_200, end_ms: 40_000 };
-  expect(sourceBounds(b, video)).toEqual({ min_ms: 6_200, max_ms: 40_000 });
+  // Half a frame (17 ms) of slack either side, as the server allows.
+  expect(sourceBounds(b, video)).toEqual({ min_ms: 6_183, max_ms: 40_017 });
   expect(sourceBounds(b, null)).toEqual({ min_ms: 5_000, max_ms: 65_000 });
-  expect(applyEdits(b, edit(b, { start_ms: 6_000 }), null, video).errors.join()).toContain("can't be before 0:06.2");
-  expect(applyEdits(b, edit(b, { start_ms: 6_200 }), null, video).errors).toEqual([]);
-  expect(applyEdits(b, edit(b, { end_ms: 40_001 }), null, video).errors.join()).toContain("can't be after 0:40");
+  expect(applyEdits(b, edit(b, { start_ms: 6_000 }), null, video).errors.join()).toContain("can't be before 0:06.183");
+  expect(applyEdits(b, edit(b, { start_ms: 6_182 }), null, video).errors.join()).toContain("can't be before");
+  expect(applyEdits(b, edit(b, { start_ms: 6_183 }), null, video).errors).toEqual([]);
+  expect(applyEdits(b, edit(b, { end_ms: 40_017 }), null, video).errors).toEqual([]);
+  expect(applyEdits(b, edit(b, { end_ms: 40_018 }), null, video).errors.join()).toContain("can't be after 0:40.017");
+});
+
+test("a clip packaged a few ms outside the video range still saves a hook-only edit", () => {
+  // The packager accepts a clip up to half a frame before the first video frame.
+  const b = base();
+  b.segments[0].source_in_ms = 9_990;
+  const video = { start_ms: 10_000, end_ms: 15_995 };
+  const out = applyEdits(b, edit(b, { hook: "new hook" }), null, video);
+  expect(out.errors).toEqual([]);
+  expect(out.spec.segments[0]).toEqual({ id: "seg_01", source_in_ms: 9_990, source_out_ms: 16_000 });
+});
+
+test("multi-segment trims: a zero-frame segment or an overlap is refused before saving", () => {
+  const b = base();
+  b.segments = [
+    { id: "seg_01", source_in_ms: 10_000, source_out_ms: 15_000 },
+    { id: "seg_02", source_in_ms: 20_000, source_out_ms: 25_000 },
+  ];
+  b.captions.words = [];
+  b.overlays = [];
+  expect(applyEdits(b, edit(b, {}), null).errors).toEqual([]);
+  // 10 ms left of seg_01 rounds to zero frames on the 30 fps grid.
+  expect(applyEdits(b, edit(b, { start_ms: 14_990 }), null).errors.join()).toContain("less than one frame of a cut (seg_01)");
+  expect(applyEdits(b, edit(b, { start_ms: 14_960 }), null).errors).toEqual([]); // 40 ms = 1 frame
+  // Segments out of source order: moving the first segment's start earlier runs into the second.
+  const rev = base();
+  rev.segments = [
+    { id: "seg_01", source_in_ms: 20_000, source_out_ms: 25_000 },
+    { id: "seg_02", source_in_ms: 10_000, source_out_ms: 15_000 },
+  ];
+  rev.captions.words = [];
+  rev.overlays = [];
+  // The first start (20 s) lies after the last end (15 s): still a valid clip, and editable.
+  expect(applyEdits(rev, edit(rev, { hook: "ok" }), null).errors).toEqual([]);
+  expect(applyEdits(rev, edit(rev, { start_ms: 21_000 }), null).errors).toEqual([]);
+  expect(applyEdits(rev, edit(rev, { start_ms: 14_000 }), null).errors.join()).toContain("seg_01 overlap");
+  expect(applyEdits(rev, edit(rev, { start_ms: 25_000 }), null).errors.join()).toContain("removes a whole segment");
 });
 
 test("a second hook overlay is dropped, not left with a stale end", () => {

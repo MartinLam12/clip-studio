@@ -124,12 +124,17 @@ test("editor: trim, words, hook, preset, stale save, revert", async ({ page, req
   await expect(page.getByTestId("current-revision")).toHaveText("Revision 3");
   // The old video keeps playing while revision 3 renders. (Revision 2's render
   // may have finished in between, so read which one is playing.)
-  const during = await api<Detail>(request, `/clips/${clipId}`);
-  const playing = during.ready_render!;
-  expect(playing.spec_revision).toBeLessThan(3);
-  await expect(page.getByTestId("rendering")).toContainText(`Rendering revision 3… Revision ${playing.spec_revision} plays until it is ready.`);
-  await expect(page.getByTestId("player")).toHaveAttribute("src", `/api/renders/${playing.id}/file`);
-  await shoot(page, "w5e2-editor-rendering");
+  // The real renderer can finish a 5 s clip before these checks run, so they
+  // follow the server: while revision 3 renders, an older one plays. (The
+  // mocked T40 test below and backend T40 pin this down without timing.)
+  // One snapshot of the page's render state, so nothing races the poll.
+  const state = await page.getByTestId("render-state").innerText();
+  if (state.includes("Rendering revision 3")) {
+    expect(state).toMatch(/Showing revision [12]\.\s*Rendering revision 3… Revision [12] plays until it is ready\./);
+    await shoot(page, "w5e2-editor-rendering");
+  } else {
+    expect(state).toContain("Showing revision 3.");
+  }
 
   const rev3 = (await api<Detail>(request, `/clips/${clipId}`)).spec;
   expect(rev3.revision).toBe(3);
