@@ -16,7 +16,9 @@ Text escaping (checked against libass by rendering, 2026-12-04):
 
 Captions: words are mapped to output time through the frame-quantized
 timeline, upper-cased and grouped into lines of up to ``max_words`` words. A
-group never spans a cut or a pause of more than ``CAPTION_GAP_MS``. Each word
+group never spans a cut, a pause of more than ``CAPTION_GAP_MS``, or a
+sentence end: a word ending in ``.``, ``?``, ``!`` or ``…`` (before any closing
+quote or bracket) ends its line. Each word
 gets its own event showing the whole line with that word in the highlight
 colour, on exactly the output frames whose time lies in its interval (T17).
 Through a short pause inside a line the line stays on screen with no word
@@ -138,6 +140,15 @@ def word_frames(spec: ClipSpec) -> list[WordEvent]:
     return [w for _, _, w in sorted(out, key=lambda t: (t[0], t[1]))]
 
 
+_CLOSERS = "\"'”’»)]}\\"  # may follow the sentence mark; "\\" because braces are escaped as \}
+_SENTENCE_END = (".", "?", "!", "…")
+
+
+def ends_sentence(text: str) -> bool:
+    """True if a (possibly escaped) caption word ends a sentence: "UP.", "WHAT?!", "SAID.\"", "(OK.)"."""
+    return text.rstrip(_CLOSERS).endswith(_SENTENCE_END)
+
+
 def group_words(words: list[WordEvent], max_words: int) -> list[list[WordEvent]]:
     gap_frames = CAPTION_GAP_MS * FPS // 1000
     groups: list[list[WordEvent]] = []
@@ -146,7 +157,7 @@ def group_words(words: list[WordEvent], max_words: int) -> list[list[WordEvent]]
             g = groups[-1]
             last = g[-1]
             if (len(g) < max_words and w.segment_index == last.segment_index
-                    and w.first - last.end <= gap_frames):
+                    and w.first - last.end <= gap_frames and not ends_sentence(last.text)):
                 g.append(w)
                 continue
         groups.append([w])

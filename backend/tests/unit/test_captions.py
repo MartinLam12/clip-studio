@@ -210,6 +210,21 @@ def test_word_lit_only_inside_its_interval_and_line_held_unlit_through_a_pause()
     assert {override_blocks(t)[1] for *_, t in events} == {"A B"}
 
 
+def test_a_line_never_spans_two_sentences():
+    # From the W2-A2 clip: "...is up. Tweet is up." used to show "IS UP. TWEET".
+    texts = ["tweet", "is", "up.", "tweet", "is", "up!", "what?\"", "3.5", "k", "ok"]
+    words = [word(t, 100 + 300 * i, 380 + 300 * i) for i, t in enumerate(texts)]
+    events = dialogues(compile_ass(make_spec("talking-head", [(0, 5_000)], words=words, highlight=False), FONT))
+    assert [override_blocks(t)[1] for *_, t in events] == ["TWEET IS UP.", "TWEET IS UP!", 'WHAT?"', "3.5 K OK"]
+
+
+@pytest.mark.parametrize(("text", "ends"), [("UP.", True), ("WHAT?!", True), ('SAID."', True), ("(OK.)", True),
+                                            ("DONE…", True), ("\\{IS.\\}", True), ("3.5", False), ("HI,", False),
+                                            ("WAIT", False)])
+def test_ends_sentence(text, ends):
+    assert captions.ends_sentence(text) is ends
+
+
 def test_highlight_off_one_unlit_event_per_line():
     # Lines: "WAIT WHAT WAS" (0.1-1.3 s), then "THAT NO" after a pause (2.5-3.3 s), with a short gap inside.
     words = [word("wait", 100, 500), word("what", 500, 900), word("was", 1_000, 1_300),
