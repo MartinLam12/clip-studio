@@ -28,6 +28,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W4-A1) "Audio" says "Normalize to −14 LUFS, true peak −1 dBTP" but not how, nor what happens to near-silence. Built as: audio-only EBU R128 passes find a gain (refined until within 0.2 LU), then the render applies the gain plus a 4× oversampled lookahead limiter at −2.5 dBFS. That margin keeps the AAC-encoded file at ≤ −1 dBTP. Audio at or under −70 LUFS (the R128 absolute gate, judged before source gain) gets no gain. There is no cap on the gain, so −65 LUFS room tone gets about +51 dB. A clip that still misses ±1 LU after 5 passes is published, with `on_target: false` in `command.json`. Proposal: record the method in "Audio", and decide (a) whether to cap the gain for near-silent clips and (b) whether an off-target clip should get a warning in the UI.
 - (W5-E1) "State transitions" says a clip goes "ready → queued on edit". Packaging already set `rendering` when it queues a render, and the edit uses the same code, so an edited clip is `rendering` until its render ends. When that render fails, the clip goes back to `ready`/`needs_attention`, keeping its old video. Proposal: say "ready → rendering on edit", or decide that `queued` is wanted. Also open: (a) The API table gives `POST /jobs/{id}/retry` no response shape; built as `{job_id, retry_of}`, and only render and export jobs are accepted (others get 409 `retry_unsupported` until the generation retry exists). (b) An edit is allowed on a clip of a cancelled generation; the generation keeps showing `cancelled` while the edit renders. (c) The edit may only point at a ready source or section asset of the clip's own VOD, with matching SHA-256, and at a ready font when it draws text (422 otherwise). The spec doesn't say this.
 - (W5-E2) (a) "Section download experiment" says an edit that extends past the padded section triggers a re-fetch of the wider range. Not built: the task doesn't list it, and it needs a new ingest stage and a new pinned asset. For now the editor stops a trim at the file's video frames (± half a frame), and the server answers 422 `outside_video`. Proposal: make it its own task, or say editor trims stay inside the downloaded section in v1. (b) This settles the W4-T1 open point for the gallery: `GET /generations/{id}/clips` `start_ms`/`end_ms` are now the current spec's range (first segment in, last segment out), so trims, whether from the editor or packaging's edge-silence trim, show on the card. The selection keeps the picked interval. The post tracker still shows the selection. (c) "Browser routes" lists crop for the editor; the W5-E2 task doesn't, so crop editing is not built.
+- (W6-S1) "API and routes" lists only 422/404/409, and has no route for the CSRF token. Built with: `GET /session` (sets the HttpOnly SameSite=Strict `clipstudio_session` cookie, returns `{csrf_token}`), 400 `bad_host`, 403 `bad_origin` / `csrf_missing` / `csrf_invalid`, 415 `json_only`. "Check Origin" is read as: an exact allowlist (`CLIPSTUDIO_ALLOWED_ORIGINS`), plus refusing `Sec-Fetch-Site: cross-site` (a cross-site `<img>` sends no Origin). "Per-session" is read as: the token is bound to the browser's session cookie and to a per-process secret, so tokens die on API restart (the web client fetches a new one and retries once). Proposal: list the route and these codes in "API and routes".
 
 ## 2026-12-03 W1-X1
 
@@ -1403,3 +1404,61 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
 - **Uncertain / not done.**
   - SQLite itself hitting "database or disk is full" at commit is an `OperationalError`, not an `OSError`. The job ends `internal`, or stays `running` if `jobs.fail` cannot commit either. A folder already renamed into place then has no ready row, so it is never served, and the next worker start removes it (`_remove_unrecorded_renders`/`_exports`). It is not removed immediately and not labelled `disk_full`. Needs a decision on how hard to try when the DB cannot write.
   - `proc.run` captures stderr in a temp file in `$TMPDIR`, usually the same volume. On a truly full disk the stderr text may be lost, and ffmpeg's failure would then read `render_failed` with little text. Writes from Python are unaffected, and the pre-render check normally catches low space first.
+
+## 2026-12-07 W6-S1
+- **Changed.**
+  - `app/security.py`: a pure-ASGI middleware on every request, in this order:
+    - Host check. `Host` and every `X-Forwarded-Host` must be `127.0.0.1`, `localhost` or `[::1]`, with an optional numeric port; otherwise 400 `bad_host`. The Next proxy sets `X-Forwarded-Host` to the browser's Host, so a DNS-rebinding page is caught there too.
+    - Origin check. `Origin`, if sent, must exactly match an allowed origin. `CLIPSTUDIO_ALLOWED_ORIGINS` sets the list (default `http://127.0.0.1:3000,http://localhost:3000`); `*` is refused at start-up. `Sec-Fetch-Site: cross-site` is refused too. Either gives 403 `bad_origin`. No CORS headers are sent.
+    - CSRF check, on POST/PUT/PATCH/DELETE. `X-CSRF-Token` must equal HMAC(per-process secret, session id from the `clipstudio_session` cookie); otherwise 403 `csrf_missing` or `csrf_invalid`.
+    - JSON check. A body must be `application/json`, else 415 `json_only`.
+    - WebSockets are closed with code 1008.
+  - New `GET /session` sets the cookie (HttpOnly, SameSite=Strict, Path=/) and returns the token.
+  - `files.resolve_import_path(root, path)` resolves an import path. It rejects:
+    - a path outside the root, checked as written first so `..` never probes outside
+    - a missing file
+    - a symlink that escapes the root
+    - anything that is not a regular file (folder, FIFO, device)
+    - an empty path or one with a NUL byte
+  - Served files were already looked up by ID through `resolve_data_path`.
+  - `web/lib/api.ts` fetches the token once, sends it on every mutation, and on a CSRF 403 fetches a new one and retries once (for example after an API restart).
+  - `tests/e2e_server.py` gained `--web-origin`; the Playwright config passes `http://127.0.0.1:3100`.
+  - README documents the variable, the checks, and curl usage.
+- **Tests.**
+  - `tests/integration/test_security.py` (T45, 78 cases):
+    - bad Host: other hosts, look-alike `127.0.0.1.evil`, LAN and `0.0.0.0`, a bad port, a broken IPv6 literal, an empty Host, TestClient's `testserver`
+    - a bad forwarded Host
+    - a bad Origin: other host, other scheme or port, a suffix trick, `null`, empty
+    - cross-site fetch metadata, including a GET to the frames endpoint
+    - a missing CSRF token on all 11 mutation routes, including PUT and DELETE
+    - a wrong token, a token from another session, a forged or missing cookie, and a token from before a restart
+    - non-JSON bodies
+    - no CORS headers, and the WebSocket refusal
+    - path traversal: encoded `..` in IDs, `file=../app.db`, a tampered `relative_path` (`../`, absolute, empty), and a symlink in `clips/` pointing outside the data folder (all 410, outside bytes never served)
+    - `import_path` is refused, and the `resolve_import_path` rules each have a case
+    - each rejection also checks that no row was created
+  - New `web/e2e/security.spec.ts`. Through the real Next proxy it checks:
+    - a rebound Host gives 400 `bad_host` on `/api/generations` and `/api/session`
+    - a foreign Origin gives 403
+    - `Sec-Fetch-Site: cross-site` gives 403
+    - a POST with no token gives 403 `csrf_missing`
+    - a form body gives 415
+  - 15 integration test files now build their client with `tests/apiclient.api_client`, which sets a loopback Host and the token. The e2e specs that call the API directly send the token (`e2e/csrf.ts`).
+  - `gallery-actions` also checks that a tokenless cancel through the proxy gets 403.
+- **Checks.**
+  - Backend: 1091 passed.
+  - Web: `tsc` clean, Playwright 37 passed.
+  - With the middleware disabled, 39 of the T45 cases fail. The rest are the path cases, which existing code already handled, and the allowed-request cases.
+  - No render change. The UI looks the same; the only change is the token on saves. I looked at this run's `tmp/screens/w2u2-profile-saved-desktop.png` and `tmp/screens/w2u2-posts-phone.png`: both pages render correctly, and their in-browser saves ("Saved…", "Logged on TikTok.") went through the CSRF path.
+- **Review** (subagent). It found no bypass. Fixed:
+  - The `import_path` test passed for any path; it now asserts `import_unavailable` and says traversal is covered by the resolver tests.
+  - A literal `/../` URL case was normalised away by httpx; it is replaced by encoded cases.
+  - WebSockets skipped every check; they are now closed with 1008, and the test asserts that code.
+  - A cross-site `<img>` to `/vods/{id}/frames` (no Origin) could run ffmpeg; `Sec-Fetch-Site: cross-site` is now refused.
+  - Nothing checked the real proxy's `X-Forwarded-Host`; added the Playwright check.
+  - The README now says what happens when the app is opened from an origin not on the list.
+- **Uncertain / not done.**
+  - `resolve_import_path` is not wired in, because import ingest is not built and POST /generations still refuses `import_path`. When ingest uses it, open the file with `O_NOFOLLOW` and check the open handle with `fstat`, so a symlink swapped in after the check is not followed.
+  - New routes and error codes are listed under Spec proposals.
+  - Requests from a non-browser local process (curl) can still get a token from `/session`. That process is outside the threat model the spec names.
+  - "Bind both servers to 127.0.0.1" was already true: the README command, `next dev/start --hostname 127.0.0.1`, and the e2e server.
