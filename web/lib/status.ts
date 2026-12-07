@@ -36,3 +36,11 @@ const STAGES: Record<string, string> = {
 export function stageLabel(stage: string): string {
   return STAGES[stage] ?? stage;
 }
+
+/** One line for a step that ended failed or interrupted (a worker that stopped mid-step). */
+export function failureLine(e: { stage: string; code: string | null; message: string | null }): string {
+  if (e.code === "interrupted") {
+    return `${stageLabel(e.stage)} was interrupted: the worker stopped during this step. Retry runs it again.`;
+  }
+  return `${stageLabel(e.stage)} failed: ${e.message ?? e.code}`;
+}

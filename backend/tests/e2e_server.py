@@ -10,6 +10,10 @@ the network faked.
 * ASR is the fake transcriber (a word every 400 ms).
 * The data folder is wiped on start: each run begins with an empty database.
   It must not be the app's real data folder.
+* The worker is its own process (tests/fake_worker.py), started again
+  whenever it exits, as a supervisor would. Its pid is in
+  ``data/worker.lock``, so a Playwright test can SIGKILL it mid-render
+  (web/e2e/restart.spec.ts).
 """
 
 from __future__ import annotations
@@ -19,13 +23,14 @@ import json
 import logging
 import shutil
 import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import uvicorn
 
 from app.main import create_app
-from app.worker import Worker
 from app import proc
 from tests.fakes import FakeChat, FakeTranscriber, FakeYtDlp, NoChat, extract_audio, fake_stages, synthetic_vod
 
@@ -125,22 +130,50 @@ def main(argv: list[str] | None = None) -> int:
 
     app = create_app(data, allowed_origins=args.web_origin)
     stop = threading.Event()
-
-    def work() -> None:
-        stages = e2e_stages(media, auto_media)
-        with Worker(data, stages=stages, heartbeat_s=0.5, idle_sleep_s=0.2) as w:
-            w.run_forever(stop)
+    worker_argv = [sys.executable, "-m", "tests.fake_worker", "--data-dir", str(data),
+                   "--fixtures-dir", str(args.fixtures_dir.resolve()), "--heartbeat-s", "0.5", "--idle-sleep-s", "0.2"]
 
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning"))
     # The API migrates the database on startup; start the worker after that.
-    worker = threading.Thread(target=lambda: (_wait_started(server), work()), daemon=True)
-    worker.start()
+    supervisor = threading.Thread(target=lambda: (_wait_started(server), supervise(worker_argv, stop)), daemon=True)
+    supervisor.start()
     try:
         server.run()
     finally:
         stop.set()
-        worker.join(timeout=30)
+        supervisor.join(timeout=90)
     return 0
+
+
+def supervise(argv: list[str], stop: threading.Event) -> None:
+    """Run the worker process; start a new one whenever it exits, until ``stop``.
+
+    On ``stop``: SIGTERM (the worker finishes its current job), SIGKILL after 60 s.
+    A worker that keeps exiting within 5 s of starting (a broken setup) is
+    given up after 5 tries, so the tests fail instead of looping silently.
+    """
+    log = logging.getLogger("e2e_server")
+    quick_exits = 0
+    while not stop.is_set():
+        child = subprocess.Popen(argv, cwd=Path(__file__).resolve().parents[1])
+        started = time.monotonic()
+        log.info("worker process %d started", child.pid)
+        while child.poll() is None and not stop.wait(0.2):
+            pass
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            return
+        quick_exits = quick_exits + 1 if time.monotonic() - started < 5 else 0
+        if quick_exits >= 5:
+            log.error("worker process exited within 5 s of starting %d times in a row; giving up", quick_exits)
+            return
+        log.warning("worker process %d exited with code %s; starting a new one", child.pid, child.returncode)
+        stop.wait(0.5)
 
 
 def _wait_started(server: uvicorn.Server) -> None:

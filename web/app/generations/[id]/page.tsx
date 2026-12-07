@@ -16,7 +16,7 @@ import {
   type ClipItem,
   type Generation,
 } from "@/lib/api";
-import { stageLabel, statusLabel } from "@/lib/status";
+import { failureLine, stageLabel, statusLabel } from "@/lib/status";
 import { formatTime } from "@/lib/timestamps";
 
 const POLL_MS = 2000;
@@ -176,9 +176,7 @@ export default function GalleryPage() {
             {generationErrors.length > 0 && (
               <ul className="errors">
                 {generationErrors.map((e) => (
-                  <li key={e.job_id}>
-                    {stageLabel(e.stage)} failed: {e.message ?? e.code}
-                  </li>
+                  <li key={e.job_id}>{failureLine(e)}</li>
                 ))}
               </ul>
             )}
@@ -289,10 +287,8 @@ function ClipCard({
           </ul>
         )}
         {clip.error && (
-          <ul className="failure">
-            <li>
-              {stageLabel(clip.error.stage)} failed: {clip.error.message ?? clip.error.code}
-            </li>
+          <ul className="failure" data-testid="clip-error" data-code={clip.error.code ?? ""}>
+            <li>{failureLine(clip.error)}</li>
           </ul>
         )}
         {clip.export?.status === "failed" && (
