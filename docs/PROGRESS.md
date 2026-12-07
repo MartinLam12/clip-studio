@@ -25,6 +25,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W4-X3) "Moment scoring > Select" says the second deduplication reruns the IoU rule and does not mention the near-duplicate rule that is now built. Proposal: add "and drops a clip that overlaps a higher-ranked selected clip by more than 5 s (`CLIPSTUDIO_MAX_OVERLAP_S`; empty turns it off), tuned on one VOD (2949545691)". Note that with clips of 10 s or more, IoU ≥ 0.5 always means more than 5 s of overlap, so at the default the IoU rule no longer changes any result.
 - (W4-L1) "Layout decision" row 2 says "No profile". Built literally: the face check runs only when the generation has no profile. A draft (unconfirmed) profile, or one whose geometry doesn't match, still goes straight to safe fit without a face check. Proposal: say whether an unusable profile should fall through to the face check. Also, "large" and "safe bounds" have no numbers in the spec. Built as face height ≥ 15 % of the frame, confidence ≥ 0.5, exactly one such face per counted frame, and a fixed 9:16 crop that keeps every counted face 5 % of the crop size away from its edges. Proposal: record these as starting values next to the 80 %. Note that a face hidden for a moment (hands over the face, looking down) counts as a miss: on a real 16 s Just Chatting window, 2 of 8 frames were like that, so the clip got safe fit (see the W4-L1 entry).
 - (W4-T1) "Audio" says "Trim at most 1 s of silence per edge when no speech or action is cut" but gives no numbers. Built as: silence means 20 ms frames at or under -50 dBFS RMS on the source (`CLIPSTUDIO_TRIM_SILENCE_DB`). A 200 ms guard is kept before sound and words. Trims under 100 ms are dropped, and a clip is never trimmed below 10 s. Only edges inside a transcribed ASR window are trimmed. `CLIPSTUDIO_EDGE_TRIM=0` turns the trim off. "Action" is read as sound only; visual action is not checked. Proposal: record these numbers in "Audio". Also open: the clips API, gallery and post tracker still show the selected interval (`start_ms`/`end_ms`), not the trimmed one. The `end_clamped` case already behaves this way. Proposal: say which one the API should show.
+- (W4-A1) "Audio" says "Normalize to −14 LUFS, true peak −1 dBTP" but not how, nor what happens to near-silence. Built as: audio-only EBU R128 passes find a gain (refined until within 0.2 LU), then the render applies the gain plus a 4× oversampled lookahead limiter at −2.5 dBFS. That margin keeps the AAC-encoded file at ≤ −1 dBTP. Audio at or under −70 LUFS (the R128 absolute gate, judged before source gain) gets no gain. There is no cap on the gain, so −65 LUFS room tone gets about +51 dB. A clip that still misses ±1 LU after 5 passes is published, with `on_target: false` in `command.json`. Proposal: record the method in "Audio", and decide (a) whether to cap the gain for near-silent clips and (b) whether an off-target clip should get a warning in the UI.
 
 ## 2026-12-03 W1-X1
 
@@ -1122,3 +1123,56 @@ Edge silence trim (`app/edgetrim.py`). `PackageStage` in `app/pipeline.py` calls
   - The threshold and guard are tuned on synthetic audio and one real VOD.
   - "Action" means sound only.
   - The audio-start offset inside a section (audio vs. container start) is not corrected; the 200 ms guard covers it.
+
+## 2026-12-07 W4-A1
+Loudness check. Measuring first showed the old single-pass `loudnorm` failed the target:
+- The flash + beep fixture rendered at **−8.8 LUFS**.
+- On the 11 real section files of vod_92b768cb5e9a3bfc (read-only), it gave −16.6 to −11.7 LUFS (6 of 11 outside ±1), with true peak up to −0.6 dBTP.
+
+Steady tones were fine (−14.0). The renderer was therefore changed, not just tested.
+
+- **What changed** (`app/renderer.py`):
+  - Before the render, audio-only ffmpeg passes (`build_loudness_command`) meter the clip's exact audio with `ebur128`: the same seeks, segment chains, concat and source gain. The video is never decoded.
+  - `find_loudness_gain` starts from target − input. Each pass then adds back what the limiter took, up to 5 passes, stopping within 0.2 LU.
+  - The render applies `volume=<gain>dB`, resamples to 192 kHz, runs `alimiter` (−2.5 dBFS, 5 ms lookahead, latency compensated, auto-level off), then resamples back to 48 kHz.
+  - Audio at or under −70 LUFS (judged without source gain) gets no gain, so silence stays digital silence. The old NaN workaround for loudnorm is gone.
+  - The measurement (input, gain, pre-encode level and peak, `on_target`, passes) is written to `command.json` as `loudness`.
+  - Cancellation goes through `proc.run` in every pass, and nothing is written before the render.
+- **Why the −2.5 dBFS ceiling.** Prototypes (`tmp/w4a1/proto.py`, `proto2.py`) on the real sections, after AAC at 160k:
+  - Two-pass `loudnorm` at TP −1: true peak up to −0.6 dBTP. At TP −2: one section dropped to −16.2 LUFS, because dynamic mode loses loudness to its own limiter.
+  - Gain + limiter at a −2 dBFS ceiling: −14.0 to −14.2 LUFS, but one section had a true peak of exactly −1.0 dBTP.
+  - At −2.5 dBFS that section is −1.7 dBTP, and the others are ≤ −1.8.
+  - Metering costs 0.3–1.8 s per clip (1–3 passes).
+- **Tests** (939 backend tests pass):
+  - `tests/integration/test_loudness.py` renders through `render()` and measures the published MP4 with its own `ebur128` parser:
+    - Five fixture cases covering all three presets: bars, flash + beep (twice), the facecam window across the layout change, and a two-segment cut. Each must be −14 ±1 LUFS and ≤ −1 dBTP, and the recorded level must agree with the meter within 0.5.
+    - Three synthetic hard sources: a quiet bed with full-scale clicks, a clipped square wave near 0 dBFS, and speech-like bursts.
+    - Source gain +12 dB still lands on −14. Source gain −6 dB with normalize off lowers the level by 6 dB, and normalize off otherwise keeps the source level.
+    - Silence stays at 0 with no gain recorded.
+    - Sync: the flash and beep stay on the same frame, and the beep onset is within 1 ms of a render without the limiter.
+  - `tests/unit/test_renderer.py`:
+    - The graph text, and that the meter command shares the render's segment chains and audio tail.
+    - The `ebur128` summary parser (including −inf).
+    - The gain search against a fake meter: one pass, limiter make-up, pass limit with `on_target: false`, silence, and silence with source gain.
+- **verify-render** (`tmp/verify_render.py`):
+  - All three presets are h264/aac, 1080×1920, 30 fps, 300 frames.
+  - Flash at 2.0 / 4.5 s; beep onsets 2.00002 / 4.50002 s.
+  - Loudness (`tmp/w4a1/verify_loudness.py`): −14.0 LUFS for all four renders. True peak is −13.1 dBTP on the tone clips and −7.9 dBTP on the sync clip.
+  - I looked at the sheets `tmp/frames/{stacked-facecam,talking-head,safe-fit-blur}/sheet.png` and the frames `stacked-facecam/f50.png`, `talking-head/f10.png` and `safe-fit-blur/f90.png`:
+    - No flat bars, and the safe-fit blurred fill is there.
+    - The hook is fully visible at the top.
+    - Captions are in frame and readable.
+    - In stacked, the face is on top of the gameplay with no gap row.
+  - The picture is unchanged by this task.
+- **Review** (subagent). Fixed:
+  - The silence check counted source gain, so a turned-down quiet source would skip normalization. It now uses the source's own level.
+  - The sync test couldn't see a 5 ms shift. It now compares sample-level against an unlimited render.
+  - There was no test that source gain is applied. Added one with normalize off.
+  - The recorded numbers are now labelled `pre_encode_*`.
+- **Disagreements.**
+  - The reviewer wanted a miss beyond ±1 LU to fail the render. I kept publishing and record `on_target: false` instead: losing the whole clip over its audio level seemed worse. See Spec proposals.
+  - The metering passes have their own timeout (60 s + clip length each) outside `render(timeout_s)`. Left as is, because the worker passes no render timeout.
+- **Uncertain.**
+  - The gain has no cap: near-silent clips (−69 LUFS) are boosted to −14 and room noise comes up with them (Spec proposals).
+  - A clip whose only sound is shorter than one 400 ms R128 block reads as silence and is left alone.
+  - The −2.5 dBFS margin is set from one VOD's audio and one AAC encoder setting (160k). I haven't listened to the limiter on heavily limited real clips (e.g. +14 dB of gain); only the meter readings were checked.

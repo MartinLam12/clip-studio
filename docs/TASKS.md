@@ -44,7 +44,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 - [x] W4-X3 Near-duplicate rule: after refinement, reject a candidate that overlaps any higher-ranked selected clip by more than 5 s (configurable), on top of the IoU rule. Adjacent clips with no or small overlap stay. Unit test with the 2:52:12–2:53:32 stretch from VOD 2949545691; report which of clips 1, 2, 4, 5 survive.
 - [x] W4-L1 Face check for unknown streamers: sample frames per clip (1 per 2 s, 3-30), detect one large stable face with a local detector that installs on our Python 3.13 (benchmark first; if none installs, tag [needs-human] with the options). Talking-head only if the face is in >= 80% of frames and stays inside safe bounds; otherwise safe fit. Store frame times, decision and reason. Test T37. Run verify-render on the facecam fixture.
 - [x] W4-T1 Edge silence trim: at most 1 s per edge, never cutting speech or a loud moment. Test T38.
-- [ ] W4-A1 Loudness check: rendered fixture clips measure -14 ±1 LUFS integrated and true peak <= -1 dBTP. Add an integration test.
+- [x] W4-A1 Loudness check: rendered fixture clips measure -14 ±1 LUFS integrated and true peak <= -1 dBTP. Add an integration test.
 
 ## Week 5 · Edits and convenience
 
