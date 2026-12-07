@@ -26,6 +26,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W4-L1) "Layout decision" row 2 says "No profile". Built literally: the face check runs only when the generation has no profile. A draft (unconfirmed) profile, or one whose geometry doesn't match, still goes straight to safe fit without a face check. Proposal: say whether an unusable profile should fall through to the face check. Also, "large" and "safe bounds" have no numbers in the spec. Built as face height ≥ 15 % of the frame, confidence ≥ 0.5, exactly one such face per counted frame, and a fixed 9:16 crop that keeps every counted face 5 % of the crop size away from its edges. Proposal: record these as starting values next to the 80 %. Note that a face hidden for a moment (hands over the face, looking down) counts as a miss: on a real 16 s Just Chatting window, 2 of 8 frames were like that, so the clip got safe fit (see the W4-L1 entry).
 - (W4-T1) "Audio" says "Trim at most 1 s of silence per edge when no speech or action is cut" but gives no numbers. Built as: silence means 20 ms frames at or under -50 dBFS RMS on the source (`CLIPSTUDIO_TRIM_SILENCE_DB`). A 200 ms guard is kept before sound and words. Trims under 100 ms are dropped, and a clip is never trimmed below 10 s. Only edges inside a transcribed ASR window are trimmed. `CLIPSTUDIO_EDGE_TRIM=0` turns the trim off. "Action" is read as sound only; visual action is not checked. Proposal: record these numbers in "Audio". Also open: the clips API, gallery and post tracker still show the selected interval (`start_ms`/`end_ms`), not the trimmed one. The `end_clamped` case already behaves this way. Proposal: say which one the API should show.
 - (W4-A1) "Audio" says "Normalize to −14 LUFS, true peak −1 dBTP" but not how, nor what happens to near-silence. Built as: audio-only EBU R128 passes find a gain (refined until within 0.2 LU), then the render applies the gain plus a 4× oversampled lookahead limiter at −2.5 dBFS. That margin keeps the AAC-encoded file at ≤ −1 dBTP. Audio at or under −70 LUFS (the R128 absolute gate, judged before source gain) gets no gain. There is no cap on the gain, so −65 LUFS room tone gets about +51 dB. A clip that still misses ±1 LU after 5 passes is published, with `on_target: false` in `command.json`. Proposal: record the method in "Audio", and decide (a) whether to cap the gain for near-silent clips and (b) whether an off-target clip should get a warning in the UI.
+- (W5-E1) "State transitions" says a clip goes "ready → queued on edit". Packaging already set `rendering` when it queues a render, and the edit uses the same code, so an edited clip is `rendering` until its render ends. When that render fails, the clip goes back to `ready`/`needs_attention`, keeping its old video. Proposal: say "ready → rendering on edit", or decide that `queued` is wanted. Also open: (a) The API table gives `POST /jobs/{id}/retry` no response shape; built as `{job_id, retry_of}`, and only render and export jobs are accepted (others get 409 `retry_unsupported` until the generation retry exists). (b) An edit is allowed on a clip of a cancelled generation; the generation keeps showing `cancelled` while the edit renders. (c) The edit may only point at a ready source or section asset of the clip's own VOD, with matching SHA-256, and at a ready font when it draws text (422 otherwise). The spec doesn't say this.
 
 ## 2026-12-03 W1-X1
 
@@ -1176,3 +1177,38 @@ Steady tones were fine (−14.0). The renderer was therefore changed, not just t
   - The gain has no cap: near-silent clips (−69 LUFS) are boosted to −14 and room noise comes up with them (Spec proposals).
   - A clip whose only sound is shorter than one 400 ms R128 block reads as silence and is left alone.
   - The −2.5 dBFS margin is set from one VOD's audio and one AAC encoder setting (160k). I haven't listened to the limiter on heavily limited real clips (e.g. +14 dB of gain); only the meter readings were checked.
+
+## 2026-12-07 W5-E1
+
+Spec revision API. Commit d59de75.
+
+- **What changed.**
+  - New `backend/app/edits.py`, with routes in `app/main.py`:
+    - `POST /clips/{id}/specs`: body `{base_revision, spec}`, returns 202 `{clip_id, revision, render_id, job_id}`. The spec is validated first: 422 `invalid_spec` with the field path (e.g. `spec.segments: …`), and nothing is written. The server assigns `revision`.
+    - `base_revision` is checked twice: once on read, and once by a conditional `UPDATE clips … WHERE current_revision = :base`, the transaction's first write. Two saves on the same base cannot both win; the loser gets 409 `stale_revision` and nothing is stored. A clip with no spec yet gets 409 `not_packaged`.
+    - The new revision queues one final render through the existing `jobs.add_spec_revision`. `ready_render_id` is untouched; `render_stage` promotes only a render of the current revision. So the old video keeps playing, and a failed edit keeps it.
+    - Unfinished renders of older revisions are stopped: pending ones are cancelled (`superseded`), running ones get `cancel_requested`. `jobs.fail` no longer schedules an automatic retry for a job asked to stop.
+    - `GET /clips/{id}` returns the clip, current spec, the revision list (newest first), the render history with job errors, `ready_render`, `current_render` (newest attempt for the current revision) and `edit_error`.
+    - `POST /jobs/{id}/retry` (render and export jobs) re-renders the same revision into a new render row. A render of a superseded revision gets 409. The revision check is the retry's first write.
+    - Gallery (`GET /generations/{id}/clips`): `error` now also shows a failed edit's render error beside the still-playing old video. The web card already shows `error` whatever the status, so no web change was needed.
+- **Tests** (970 backend tests pass):
+  - `tests/integration/test_api_specs.py` (31):
+    - T39: stale base → 409 with no new spec, render or job rows, and the same edits save on the new base. A base ahead of current → 409. A save that commits between another request's checks and its write → 409 (injected race).
+    - Old render served with Range while the new one is pending.
+    - Supersede: pending → cancelled, running → cancel request, and no auto-retry after a transient failure.
+    - Revert = old spec copied into a new revision.
+    - 422s: invalid spec fields, malformed body (string/bool/0 base, missing or extra fields), another clip's ID, unknown asset, wrong SHA, another VOD's asset, text without a ready font. 404 and `not_packaged`.
+    - Retry: the failure is shown, then cleared on retry; 409s for an already-retried job, a pending job, an older revision, other stages and a racing save.
+  - `tests/integration/test_spec_edit_render.py` (T40, real ffmpeg renderer + exporter through the `Worker`):
+    - Two clips in one generation, both rendered. Edit clip 1 (a trim), and its render fails. Only clip 1 rerendered; its old video still serves the same bytes (206 Range); the error shows in `GET /clips` and the gallery; clip 2 is untouched.
+    - A retry that fails again: still the old video.
+    - A retry that succeeds: promoted, exported, probed as 45 frames (1.5 s), the old render still served, and the generation back to `completed`.
+- **Checks.** No renderer, preset, caption or UI change, so neither verify-render nor screenshots were needed.
+- **Review** (subagent): nothing serious. Fixed:
+  - A retry could interleave with a save and queue a render of a superseded revision. It now uses the same conditional-UPDATE guard.
+  - A running superseded render that then failed transiently would auto-retry. It no longer does.
+  - Noted in Spec proposals: `rendering` vs the spec's `queued` on edit, the retry response shape, and edits on a cancelled generation.
+- **Uncertain.**
+  - The retry race test cannot tell the old code from the new: the save lands before the retry's first read, and the new code has no later gap. The guard holds because of how it is built, not because a test catches it.
+  - "Edits kept in the form" (T39) is a front-end behaviour. The API side is checked: nothing is stored and the same body saves on the new base. The form itself comes with W5-E2.
+  - An identical spec saved again still makes a new revision and render (no content-hash shortcut).
