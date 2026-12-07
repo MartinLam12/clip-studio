@@ -18,6 +18,7 @@ from app.analysis.asr import AsrResult, AsrWord
 from app.analyze_stage import AnalyzeStage
 from app.caption_words import Transcript
 from app.export import ExportStage
+from app.facecheck import Face
 from app.ingest_stage import IngestStage
 from app.media import ChatMessage, ChatUnavailable
 from app.pipeline import NoAsr, PackageStage, TranscribeStage, YtDlpSections
@@ -142,16 +143,41 @@ class FakeTranscriber:
         return Transcript.from_windows(results)
 
 
+class ScriptedFaces:
+    """A face detector that returns ``script[i % len(script)]`` for the i-th frame it sees."""
+
+    def __init__(self, script: list[list[Face]]):
+        self.script = script
+        self.frames: list[bytes] = []
+
+    def identity(self):
+        return {"backend": "scripted"}
+
+    def detect(self, png: bytes) -> list[Face]:
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+        self.frames.append(png)
+        return list(self.script[(len(self.frames) - 1) % len(self.script)])
+
+
+def no_faces() -> ScriptedFaces:
+    return ScriptedFaces([[]])
+
+
 def fake_stages(media: dict, *, transcriber=None, render=None, chat=None,
-                duration_s: int = VOD_S, yt=None) -> tuple[FakeYtDlp, dict]:
-    """The pipeline stages without the network. ``yt`` replaces the default FakeYtDlp."""
+                duration_s: int = VOD_S, yt=None, face_detector=None) -> tuple[FakeYtDlp, dict]:
+    """The pipeline stages without the network. ``yt`` replaces the default FakeYtDlp.
+
+    ``face_detector`` defaults to one that never finds a face, so tests never
+    depend on the machine's real detector.
+    """
     yt = yt or FakeYtDlp(media, duration_s=duration_s)
     transcriber = transcriber or NoAsr()  # never load a real ASR model in tests
     return yt, {
         "ingest": IngestStage(chat=chat or NoChat(), run=yt, disk_reserve_bytes=0),
         "analyze": AnalyzeStage(transcriber),
         "transcribe": TranscribeStage(transcriber),
-        "package": PackageStage(fetcher=YtDlpSections(run=yt, disk_reserve_bytes=0)),
+        "package": PackageStage(fetcher=YtDlpSections(run=yt, disk_reserve_bytes=0),
+                                face_detector=face_detector or no_faces()),
         "render": render or RenderStage(),
         "export": ExportStage(),
     }

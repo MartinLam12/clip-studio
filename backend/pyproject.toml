@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.165.1",
     "numpy>=2.5.5",
     "pydantic>=2.10,<3",
+    "pyobjc-framework-vision>=12 ; sys_platform == 'darwin'",
     "pywhispercpp>=1.5.1",
     "sqlmodel>=0.0.50",
     "uvicorn>=0.55.0",

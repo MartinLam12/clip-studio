@@ -36,7 +36,8 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
-from app import generations, jobs, media, proc
+from app import facecheck, generations, jobs, media, proc
+from app.facecheck import FaceDetector
 from app.analysis.asr import AsrBackend, AsrError, WhisperCppAsr, drop_window_tail
 from app.analysis.select import ASR_PAD_MS, MIN_LEN_MS, merge_windows  # noqa: F401  (shared with auto mode)
 from app.caption_words import FailedWindow, Transcript, Window
@@ -428,6 +429,7 @@ class _Video:
     sha256: str
     offset_ms: int
     meta: dict[str, Any]
+    relative_path: str = ""
 
     def covers(self, start_ms: int, end_ms: int) -> bool:
         lo = self.offset_ms + self.meta["video_start_ms"]
@@ -469,10 +471,44 @@ def section_range(start_ms: int, end_ms: int, duration_ms: int | None) -> tuple[
     return a, b
 
 
+_DEFAULT_DETECTOR: Any = object()
+
+
 class PackageStage:
-    def __init__(self, *, fetcher: VideoFetcher | None = None, font_path: Path = SYSTEM_FONT) -> None:
+    def __init__(self, *, fetcher: VideoFetcher | None = None, font_path: Path = SYSTEM_FONT,
+                 face_detector: FaceDetector | None | Any = _DEFAULT_DETECTOR) -> None:
+        """``face_detector``: None means no detector; by default the configured one is loaded on first use."""
         self.fetcher = fetcher or YtDlpSections()
         self.font_path = font_path
+        self._detector = face_detector
+        self._no_detector_reason = "No face detector."
+
+    def _get_detector(self) -> FaceDetector | None:
+        if self._detector is _DEFAULT_DETECTOR:
+            try:
+                self._detector = facecheck.default_detector()
+            except facecheck.DetectorUnavailable as e:
+                self._detector, self._no_detector_reason = None, str(e)
+            except Exception as e:  # noqa: BLE001 - a broken detector install means safe fit, not a failed clip
+                self._detector = None
+                self._no_detector_reason = f"The face detector could not start: {type(e).__name__}: {e}"
+        return self._detector
+
+    def _face_check(self, ctx: JobContext, video_path: Path, source: PinnedSource, start_ms: int,
+                    end_ms: int) -> facecheck.FaceCheck:
+        """Face check on frames sampled from the clip (no profile only). Never fails the clip."""
+        detector = self._get_detector()
+        format_start_s = 0.0
+        if detector is not None:
+            try:
+                format_start_s = media.probe(video_path).format_start_s
+            except media.ProbeError as e:  # includes ProbeTimeout
+                return facecheck.unavailable("face_check_failed", f"Could not probe the video for frames: {e}",
+                                             facecheck.sample_times(start_ms, end_ms))
+        return facecheck.run_face_check(
+            detector, video_path, start_ms=start_ms, end_ms=end_ms, offset_ms=source.offset_ms,
+            format_start_s=format_start_s, src_w=source.width, src_h=source.height,
+            work_dir=ctx.tmp_dir / "faces", cancel=ctx.cancel, no_detector_reason=self._no_detector_reason)
 
     def run(self, ctx: JobContext) -> Outcome:
         try:
@@ -513,7 +549,7 @@ class PackageStage:
                 if a is None:
                     raise JobError("words_missing", f"transcript asset {words_id} has no row")
                 words_assets.append(a)
-            videos = [_Video(a.id, a.sha256, a.offset_ms or 0, json.loads(a.metadata_json or "{}"))
+            videos = [_Video(a.id, a.sha256, a.offset_ms or 0, json.loads(a.metadata_json or "{}"), a.relative_path)
                       for a in s.exec(select(Asset).where(Asset.vod_id == vod.id, Asset.kind.in_(VIDEO_KINDS),
                                                           Asset.state == "ready")
                                       .order_by(Asset.offset_ms, Asset.id)).all()]
@@ -569,7 +605,11 @@ class PackageStage:
         source = PinnedSource(vod_id=vod_id, asset_id=video.asset_id, sha256=video.sha256, offset_ms=video.offset_ms,
                               duration_ms=video.meta["duration_ms"], width=video.meta["width"],
                               height=video.meta["height"])
-        decision = decide_layout(profile, source.width, source.height)
+        face_check = None
+        if profile is None:
+            video_path = publish[0] if publish is not None else resolve_data_path(ctx.data_dir, video.relative_path)
+            face_check = self._face_check(ctx, video_path, source, start_ms, end_ms)
+        decision = decide_layout(profile, source.width, source.height, face_check=face_check)
         transcript = merge_transcripts([load_transcript(ctx.data_dir, a) for a in words_assets])
         try:
             packaged = package(clip_id=clip_id, source=source, start_ms=start_ms, end_ms=end_ms, decision=decision,
@@ -600,6 +640,7 @@ class PackageStage:
                 s.flush()
             c = s.get(Clip, clip_id, populate_existing=True)
             c.warnings_json = json.dumps(warnings, sort_keys=True)
+            c.layout_json = json.dumps(decision.as_json(), sort_keys=True)
             s.add(c)
             s.flush()
             jobs.add_spec_revision(s, clip_id, spec_data, commit=False)

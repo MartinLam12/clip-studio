@@ -242,6 +242,7 @@ def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
             "preset": spec["preset"]["id"] if spec else None,
             "revision": clip.current_revision,
             "warnings": json.loads(clip.warnings_json or "[]"),
+            "layout": json.loads(clip.layout_json) if clip.layout_json else None,
             "error": failures.get(clip.id) if clip.status == "failed" else None,
             "render": None if render is None else {"id": render.id, "spec_revision": render.spec_revision,
                                                    "url": f"/renders/{render.id}/file"},

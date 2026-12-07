@@ -4,10 +4,12 @@
 | No profile; one large stable face in >= 80% of sampled frames      | talking-head     |
 | Anything else                                                      | safe-fit-blur    |
 
-The face check (row 2, and "sampled frames agree" in row 1) is Week 4 work
-(T37); until then callers pass ``frames_agree=None`` and a profile without a
-detector is trusted only when it is confirmed and its geometry matches.
-Every fallback carries a reason so the clip can show why it got safe fit.
+Row 2 is the face check (``app.facecheck``, T37): with no profile the caller
+passes its result, and only a passing check gives talking-head, with the
+check's 9:16 crop as the face rect. "Sampled frames agree" in row 1 is not
+checked yet (callers pass ``frames_agree=None``): a profile is trusted when it
+is confirmed and its geometry matches. Every fallback carries a reason so the
+clip can show why it got safe fit.
 
 Rectangles are normalized to the source frame (``schemas.Rect``) and stored
 on the profile as JSON. "Geometry" is the source aspect ratio: normalized
@@ -23,6 +25,7 @@ from typing import Literal
 
 from pydantic import ValidationError
 
+from app.facecheck import FaceCheck
 from app.geometry import NormRect, to_pixels
 from app.models import StreamerProfile
 from app.schemas import PresetId, Rect
@@ -42,6 +45,11 @@ ReasonCode = Literal[
     "profile_missing_rect",
     "geometry_mismatch",
     "frames_disagree",
+    "face_check",         # no profile; face check passed -> talking-head
+    "no_detector",
+    "face_check_failed",
+    "face_too_few",
+    "face_out_of_bounds",
 ]
 
 
@@ -53,6 +61,7 @@ class LayoutDecision:
     profile_id: str | None = None
     face_rect: Rect | None = None
     game_rect: Rect | None = None
+    face_check: FaceCheck | None = None
 
     @property
     def is_fallback(self) -> bool:
@@ -66,6 +75,7 @@ class LayoutDecision:
             "profile_id": self.profile_id,
             "face_rect": self.face_rect.model_dump() if self.face_rect else None,
             "game_rect": self.game_rect.model_dump() if self.game_rect else None,
+            "face_check": self.face_check.as_json() if self.face_check else None,
         }
 
 
@@ -118,16 +128,26 @@ def decide_layout(
     source_height: int,
     *,
     frames_agree: bool | None = None,
+    face_check: FaceCheck | None = None,
 ) -> LayoutDecision:
     """Pick the preset for a source of ``source_width`` x ``source_height`` (display size).
 
     ``frames_agree``: result of checking sampled frames against the profile;
-    None means no check was run (no detector before Week 4).
+    None means no check was run.
+    ``face_check``: the face check's result, used only when there is no
+    profile; None means it did not run.
     """
     if source_width <= 0 or source_height <= 0:
         raise ValueError("source dimensions must be positive")
     if profile is None:
-        return _safe_fit("no_profile", "No streamer profile, and there is no face check yet.")
+        if face_check is None:
+            return _safe_fit("no_profile", "No streamer profile, and the face check did not run.")
+        reason = f"No streamer profile. {face_check.reason}"
+        if not face_check.ok or face_check.crop is None:
+            return LayoutDecision(preset=SAFE_FIT, code=face_check.code,  # type: ignore[arg-type]
+                                  reason=reason, face_check=face_check)
+        return LayoutDecision(preset="talking-head", code="face_check", reason=reason,
+                              face_rect=face_check.crop, face_check=face_check)
 
     pid = profile.id
     if not profile.confirmed:

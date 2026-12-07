@@ -153,6 +153,9 @@ class Clip(SQLModel, table=True):
     ready_render_id: str | None = None
     review_state: str = "unreviewed"
     warnings_json: str = "[]"
+    # Layout decision from packaging: preset, reason code and text, and the
+    # face check's frame times and faces (docs/SPEC.md "Layout decision").
+    layout_json: str | None = None
     created_at: int = Field(default_factory=now_ms)
 
 
