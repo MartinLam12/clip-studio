@@ -874,7 +874,7 @@ Not changed:
 - Only the completed outcome is covered end to end in the browser. The empty, partial and failed messages are only checked in the backend (T32).
 - A leftover `tmp/e2e/fixtures/auto_vod/` from the first run of this task is unused and can be deleted.
 
-## 2026-12-05 W2-A2 (in progress; not ticked, waiting for you to watch the clip)
+## 2026-12-05 W2-A2 (ticked 2026-12-07 after you watched the clips: captions fine)
 
 Backend picked by you: whisper.cpp large-v3-turbo on Metal via pywhispercpp 1.5.1 (installs on Python 3.13.5; Metal is built into the wheel).
 
@@ -921,4 +921,4 @@ Backend picked by you: whisper.cpp large-v3-turbo on Metal via pywhispercpp 1.5.
 - At the end of the clip, "ALL RIGHT." shows for only 160 ms. DTW also gave a zero-length duplicate "All right." just after it. Whisper repetitions like "Tweet is up." ×3 may be real speech or may be invented; check by ear.
 - The 1 s short-cut tolerance was not checked against a real ingested VOD (none in `data/`). If Twitch's listed duration runs more than 1 s past the audio, the last window fails with a warning.
 - Lines can span a sentence end ("IS UP. TWEET"). This is existing grouping behaviour, not changed here.
-- W2-A2 is not ticked; you tick it after watching.
+- Watched by you 2026-12-07: captions are fine. Ticked.
