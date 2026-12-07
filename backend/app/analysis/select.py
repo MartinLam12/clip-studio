@@ -28,12 +28,15 @@ Pure and deterministic. Steps, on the canonical VOD timeline in integer ms:
    (those starting inside its refined interval) hold
    :data:`OUTRO_MIN_SIGNOFFS` or more sign-off phrases moves below every
    clip without them, keeping rank order within each group; it is not
-   deleted. Then deduplicate again in that order (IoU >= 0.5 against a kept
-   clip), keep up to 12, rerank 1..n. Never padded.
+   deleted. Then deduplicate again in that order: drop a clip with IoU >= 0.5
+   against a kept clip, or (W4-X3, near-duplicates) more than
+   :data:`MAX_OVERLAP_MS` of overlap with one. Keep up to 12, rerank 1..n.
+   Never padded.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -43,9 +46,10 @@ from typing import Any
 from app.analysis.score import DEDUP_IOU, Candidate, iou
 from app.caption_words import Transcript, VodWord
 
-__all__ = ["ASR_PAD_MS", "DEFAULT_SIGNOFF_PHRASES", "OUTRO_MIN_SIGNOFFS", "SIGNOFF_ENV", "Boundary", "Selected",
-           "asr_windows", "boundaries", "count_signoffs", "iou", "merge_windows", "refine", "select",
-           "signoff_phrases_setting", "transcribe_candidates"]
+__all__ = ["ASR_PAD_MS", "DEFAULT_SIGNOFF_PHRASES", "MAX_OVERLAP_ENV", "MAX_OVERLAP_MS", "OUTRO_MIN_SIGNOFFS",
+           "SIGNOFF_ENV", "Boundary", "Selected", "asr_windows", "boundaries", "count_signoffs", "iou",
+           "max_overlap_setting", "merge_windows", "overlap_ms", "refine", "select", "signoff_phrases_setting",
+           "transcribe_candidates"]
 
 ASR_PAD_MS = 60_000
 SNAP_MS = 15_000
@@ -66,6 +70,9 @@ DEFAULT_SIGNOFF_PHRASES: tuple[str, ...] = (
     "ending the stream", "end the stream", "love you guys", "peace out", "raid")
 OUTRO_MIN_SIGNOFFS = 2
 SIGNOFF_ENV = "CLIPSTUDIO_SIGNOFF_PHRASES"  # comma-separated; set but empty turns the rule off
+# W4-X3 near-duplicate rule: more overlap than this with a higher-ranked selected clip rejects a clip.
+MAX_OVERLAP_MS = 5_000
+MAX_OVERLAP_ENV = "CLIPSTUDIO_MAX_OVERLAP_S"  # seconds, >= 0; set but empty turns the rule off
 _NON_WORD = re.compile(r"[^\w']+|(?<!\w)'|'(?!\w)")  # an apostrophe counts only inside a word ("y'all")
 
 
@@ -92,6 +99,31 @@ def signoff_phrases_setting(environ: Mapping[str, str] | None = None) -> tuple[s
     if raw is None:
         return DEFAULT_SIGNOFF_PHRASES
     return tuple(n for n in (_normalise(p) for p in raw.split(",")) if n)
+
+
+def max_overlap_setting(environ: Mapping[str, str] | None = None) -> int | None:
+    """Near-duplicate overlap limit in ms: :data:`MAX_OVERLAP_MS` unless ``CLIPSTUDIO_MAX_OVERLAP_S`` is set.
+
+    The variable holds seconds (a number >= 0). Set but empty means the rule
+    is off (None). Anything else raises ``ValueError``."""
+    env = os.environ if environ is None else environ
+    raw = env.get(MAX_OVERLAP_ENV)
+    if raw is None:
+        return MAX_OVERLAP_MS
+    if not raw.strip():
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"{MAX_OVERLAP_ENV} must be a number of seconds >= 0 or empty, got {raw!r}")
+    return round(seconds * 1000)
+
+
+def overlap_ms(a: tuple[int, int], b: tuple[int, int]) -> int:
+    """Length of the intersection of two [start, end) intervals, 0 if they don't meet."""
+    return max(0, min(a[1], b[1]) - max(a[0], b[0]))
 
 
 # ------------------------------------------------------------- ASR windows
@@ -279,10 +311,18 @@ def _clip_text(words: Sequence[tuple[str, int, int]], start_ms: int, end_ms: int
 
 def select(candidates: Iterable[Candidate], transcript: Transcript, duration_ms: int, *,
            exclusions: Sequence[tuple[int, int]] = (), max_selected: int = MAX_SELECTED,
-           signoff_phrases: Iterable[str] = DEFAULT_SIGNOFF_PHRASES) -> list[Selected]:
-    """Refine every candidate, drop excluded ones, rank outros last, deduplicate again, keep up to ``max_selected``."""
+           signoff_phrases: Iterable[str] = DEFAULT_SIGNOFF_PHRASES,
+           max_overlap_ms: int | None = MAX_OVERLAP_MS) -> list[Selected]:
+    """Refine every candidate, drop excluded ones, rank outros last, deduplicate again, keep up to ``max_selected``.
+
+    The second deduplication rejects a clip with IoU >= 0.5 against, or more
+    than ``max_overlap_ms`` of overlap with, any clip already kept (W4-X3;
+    None turns the overlap rule off)."""
     if isinstance(max_selected, bool) or not isinstance(max_selected, int) or not 0 <= max_selected <= MAX_SELECTED:
         raise ValueError(f"max_selected must be 0-{MAX_SELECTED}")
+    if max_overlap_ms is not None and (isinstance(max_overlap_ms, bool) or not isinstance(max_overlap_ms, int)
+                                       or max_overlap_ms < 0):
+        raise ValueError("max_overlap_ms must be an int >= 0 or None")
     phrases = tuple(signoff_phrases)
     cands = sorted(candidates, key=lambda c: (c.rank, -c.score, c.peak_ms, c.start_ms, c.end_ms))
     windows = asr_windows(cands, duration_ms)
@@ -306,6 +346,9 @@ def select(candidates: Iterable[Candidate], transcript: Transcript, duration_ms:
     for r in refined:
         if len(kept) >= max_selected:
             break
-        if all(iou((r.start_ms, r.end_ms), (k.start_ms, k.end_ms)) < DEDUP_IOU for k in kept):
+        span = (r.start_ms, r.end_ms)
+        if all(iou(span, (k.start_ms, k.end_ms)) < DEDUP_IOU
+               and (max_overlap_ms is None or overlap_ms(span, (k.start_ms, k.end_ms)) <= max_overlap_ms)
+               for k in kept):
             kept.append(r)
     return [replace(r, rank=i) for i, r in enumerate(kept, 1)]

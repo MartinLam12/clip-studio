@@ -163,6 +163,8 @@ def test_auto_pipeline_shape(completed):
         settings = sel["analysis"]["settings"]
         assert settings["signoff_phrases"] == list(sl.signoff_phrases_setting())
         assert settings["outro_min_signoffs"] == sl.OUTRO_MIN_SIGNOFFS
+        # W4-X3: the near-duplicate overlap limit is recorded too.
+        assert settings["max_overlap_ms"] == sl.max_overlap_setting() == sl.MAX_OVERLAP_MS
         # W4-X2: the chat filter is recorded too, with how many messages it dropped.
         assert settings["chat_filter"] == {"bots": sorted(chat_filter.DEFAULT_CHAT_BOTS), "drop_commands": True}
         assert sel["analysis"]["chat"]["messages"] == {"total": len(CHAT), "kept": len(CHAT), "bots": 0,
@@ -497,3 +499,47 @@ def test_w4x2_bot_and_command_bursts_make_no_clip(vod, tmp_path):
     assert sel["analysis"]["chat"]["messages"] == {
         "total": len(unfiltered), "kept": len(CHAT), "bots": len(BOT_BURST), "commands": len(CMD_FLOOD),
         "no_author": 0, "senders_recorded": True}
+
+
+# --- W4-X3: near-duplicate overlap limit ------------------------------------
+
+@pytest.mark.parametrize("raw, want", [("", None), ("12.5", 12_500)])
+def test_w4x3_overlap_setting_reaches_select_and_is_recorded(vod, tmp_path, monkeypatch, raw, want):
+    monkeypatch.setenv(sl.MAX_OVERLAP_ENV, raw)
+    seen = []
+    real = sl.select
+
+    def spy(*a, **kw):
+        seen.append(kw.get("max_overlap_ms", "missing"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(sl, "select", spy)
+    data = tmp_path / "data"
+    with TestClient(create_app(data)) as client:
+        res = client.post("/generations", json=auto(), headers={"Idempotency-Key": "ov"})
+        assert res.status_code == 202, res.text
+        _, stages = stages_for(vod, transcriber=FakeTranscriber())
+        stages["package"] = Noop()
+        run_worker(data, stages)
+        with db.session(engine(data)) as s:
+            sel = generations.selection(s.get(Generation, res.json()["generation_id"]))
+    assert seen == [want]
+    assert sel["analysis"]["settings"]["max_overlap_ms"] == want
+
+
+def test_w4x3_bad_overlap_setting_fails_before_any_work(vod, tmp_path, monkeypatch):
+    monkeypatch.setenv(sl.MAX_OVERLAP_ENV, "-1")
+    data = tmp_path / "data"
+    transcriber = FakeTranscriber()
+    client, gen_id, stages = _run_auto(vod, data, auto(), transcriber=transcriber)
+    try:
+        run_worker(data, stages)
+        gen = client.get(f"/generations/{gen_id}").json()
+        assert gen["state"] == "failed", gen
+        assert [(e["stage"], e["code"]) for e in gen["errors"]] == [("analyze", "bad_setting")]
+        assert sl.MAX_OVERLAP_ENV in gen["errors"][0]["message"]
+        assert transcriber.calls == []
+        with db.session(engine(data)) as s:
+            assert s.exec(select(Asset).where(Asset.kind == "signals")).all() == []
+    finally:
+        client.__exit__(None, None, None)

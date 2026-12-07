@@ -106,6 +106,10 @@ class AnalyzeStage:
             weights = score.check_weights(analysis.get("weights"))
             chat_lag_ms = int(analysis.get("chat_lag_ms", sig.DEFAULT_CHAT_LAG_MS))
             threshold = float(analysis.get("threshold", score.DEFAULT_THRESHOLD))
+            try:  # before any work: a bad value must not cost a whole transcription
+                max_overlap_ms = selection.max_overlap_setting()
+            except ValueError as e:
+                raise JobError("bad_setting", str(e)) from e
             gen.state, gen.finished_at = "running", None
             s.add(gen)
             s.commit()
@@ -133,12 +137,14 @@ class AnalyzeStage:
             new_assets += res.new_assets
             words_ids, transcript = res.asset_ids, res.transcript
         signoffs = selection.signoff_phrases_setting()
-        picked = (selection.select(candidates, transcript, duration_ms, signoff_phrases=signoffs)
+        picked = (selection.select(candidates, transcript, duration_ms, signoff_phrases=signoffs,
+                                   max_overlap_ms=max_overlap_ms)
                   if transcript is not None else [])
 
         summary = {
             "settings": {"weights": weights, "chat_lag_ms": chat_lag_ms, "threshold": threshold,
                          "signoff_phrases": list(signoffs), "outro_min_signoffs": selection.OUTRO_MIN_SIGNOFFS,
+                         "max_overlap_ms": max_overlap_ms,
                          "chat_filter": chat_filter.settings_json(bots)},
             "signals_asset_id": signals_asset_id,
             "audio": {"active": signals.audio.active, "reason": signals.audio.reason},
