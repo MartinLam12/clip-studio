@@ -1278,3 +1278,38 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
   - No test catches the save lock (fields disabled while saving). The window is too short to hit reliably in the browser.
   - Multi-segment clips come only from the API today (the packager makes one segment), so the editor's multi-segment paths are covered by unit tests only.
   - The preset list never offers talking head with a stacked profile's 4:3 facecam box, as in packaging. So a streamer with only a stacked profile cannot switch a clip to talking head in the editor.
+
+## 2026-12-07 W5-D1
+- **Changed.**
+  - New `backend/app/download_all.py`, served at `GET /generations/{id}/download-all`. It streams a stored ZIP (no compression): `manifest.json` first, then `NN_<clip_id>.mp4` for each clip's current ready render (`clips.ready_render_id`), in rank order.
+    - No job is created and nothing is written under data/.
+    - The zipfile writes into an unseekable sink that is drained in 1 MiB chunks, so memory stays flat.
+    - Files are opened during planning, so a file deleted mid-download still streams.
+  - The manifest lists each included clip with:
+    - render and revision, size, sha256, range, preset, hook
+    - title, credit, hashtags, description and warnings
+    - `newer_revision` (and `edit_error`, if any) when an edit is rendering or failed and the ZIP holds the older video
+  - It also lists omitted clips with a reason (the clip status, `file_missing`, or `no_ready_render`), their warnings, and their error.
+  - It returns 404 for an unknown generation and 409 `nothing_ready` when no clip has a usable video.
+  - Gallery: a "Download all (N)" button in the status row, shown once any clip has a video.
+- **Tests.**
+  - `tests/integration/test_download_all.py` (T41):
+    - The ZIP holds only current ready renders, all stored. Left out are an older ready render, a failed clip, a queued clip, a missing file, an asset marked missing, a size mismatch, and a "ready" clip with no render.
+    - A failed or in-progress edit still ships the prior video.
+    - The manifest's warnings and omissions are correct, and no job is created.
+    - 404, 409, and chunked streaming with the files closed afterwards.
+  - The T23 e2e test now fetches the ZIP through the /api proxy, parses its central directory (6 entries, all method 0), and makes a real browser download named `<generation_id>.zip`.
+  - Backend: 978 passed. Web: typecheck ok, unit 26 passed, e2e 33 passed.
+- **Checks.**
+  - I opened `tmp/screens/w2u1-gallery-done-desktop.png` and `-phone.png`.
+    - Desktop: the button sits at the right of the status row.
+    - Phone (390): it wraps under the status, with no overflow.
+- **Review** (subagent). Fixed:
+  - Handle leak if building the manifest raised, and if the client leaves before the stream starts. The response now closes the files in a background task.
+  - Omitted clips now carry their error, and a clip marked ready with no usable render gets the reason `no_ready_render`.
+  - Added the tests for failed edit, asset state and size mismatch.
+  - Not changed: if every ready file is gone, the button still points at a 409 JSON response, and the browser may save it as a file. Fixing that needs a pre-check request; it only happens after files are lost by hand, so I left it.
+- **Uncertain.**
+  - I could not run the system `unzip`/`zipinfo` (not permitted in this run). The ZIP was checked with Python's `testzip` and the hand-written central-directory parse in e2e only, so macOS Archive Utility on data-descriptor entries is untested.
+  - If the client disconnects mid-stream, Starlette may skip the background task; the open files are then closed by garbage collection.
+  - Clips with `review_state=rejected` are still included (the spec says review_state never gates rendering; it is silent on download-all).
