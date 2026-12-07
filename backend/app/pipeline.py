@@ -38,7 +38,7 @@ from sqlmodel import Session, select
 
 from app import generations, jobs, media, proc
 from app.analysis.asr import AsrBackend, AsrError, WhisperCppAsr, drop_window_tail
-from app.analysis.select import ASR_PAD_MS, merge_windows  # noqa: F401  (shared with auto mode)
+from app.analysis.select import ASR_PAD_MS, MIN_LEN_MS, merge_windows  # noqa: F401  (shared with auto mode)
 from app.caption_words import FailedWindow, Transcript, Window
 from app.files import fsync_dir, fsync_file, resolve_data_path, sha256_file, write_synced
 from app.fonts import SYSTEM_FONT, FontError, install_font
@@ -52,6 +52,8 @@ SECTION_PAD_MS = 5_000
 WORDS_SCHEMA_VERSION = 2  # 2: one words asset per ASR window (was one per window set)
 VIDEO_KINDS = ("source", "section")
 HALF_FRAME_MS = 17
+VOD_END_SLACK_MS = 1_000  # a clip ending this close to the VOD end may be cut to where the video stops
+END_CLAMPED = "end_clamped"
 DEFAULT_SECTION_KBPS = 8000  # 1080p60 measured ~6 Mbps in W1-X1; estimate high
 NO_ASR_MESSAGE = "No ASR backend is set up, so there is no transcript."
 WINDOW_CUT_TIMEOUT_S = 300
@@ -432,6 +434,20 @@ class _Video:
         hi = self.offset_ms + self.meta["video_end_ms"]
         return lo <= start_ms + HALF_FRAME_MS and end_ms <= hi + HALF_FRAME_MS
 
+    def clamped_end(self, start_ms: int, end_ms: int, vod_duration: int | None) -> int | None:
+        """Where the clip can end in this video when the VOD's video stops short of its end, else None.
+
+        The VOD length is the probed audio's; Twitch video can stop a few
+        hundred ms earlier (387 ms on 2949545691). A clip that ends within
+        ``VOD_END_SLACK_MS`` of the VOD end may end where the video does, if
+        the video covers its start and it stays at least ``MIN_LEN_MS`` long.
+        """
+        hi = self.offset_ms + self.meta["video_end_ms"]
+        if (not vod_duration or end_ms < vod_duration - VOD_END_SLACK_MS or not hi < end_ms <= vod_duration
+                or not self.covers(start_ms, hi) or hi - start_ms < MIN_LEN_MS):
+            return None
+        return hi
+
 
 def video_meta(path: Path) -> dict[str, Any]:
     """Probe a fetched video: coded size and the file-time range of its video frames."""
@@ -518,8 +534,14 @@ class PackageStage:
             raise JobError("interval_out_of_range",
                            f"interval ends at {end_ms} ms, past the VOD's end ({vod_duration} ms)")
 
-        video = next((v for v in videos if {"video_start_ms", "video_end_ms", "width", "height", "duration_ms"}
-                      <= v.meta.keys() and v.covers(start_ms, end_ms)), None)
+        usable = [v for v in videos if {"video_start_ms", "video_end_ms", "width", "height", "duration_ms"}
+                  <= v.meta.keys()]
+        video = next((v for v in usable if v.covers(start_ms, end_ms)), None)
+        requested_end = end_ms
+        if video is None:  # a section fetched before may already reach where the VOD's video stops
+            video = next((v for v in usable if v.clamped_end(start_ms, end_ms, vod_duration) is not None), None)
+            if video is not None:
+                end_ms = video.clamped_end(start_ms, end_ms, vod_duration)  # type: ignore[assignment]
         publish: tuple[Path, PurePosixPath, Asset] | None = None
         if video is None:
             sec_start, sec_end = section_range(start_ms, end_ms, vod_duration)
@@ -531,6 +553,9 @@ class PackageStage:
             meta = video_meta(path) | {"requested_start_ms": sec_start, "requested_end_ms": sec_end}
             asset_id = new_id("ast")
             video = _Video(asset_id, sha256_file(path), sec_start, meta)
+            if not video.covers(start_ms, end_ms) and (clamped := video.clamped_end(start_ms, end_ms,
+                                                                                    vod_duration)) is not None:
+                end_ms = clamped
             if not video.covers(start_ms, end_ms):
                 raise JobError("section_short",
                                f"fetched section has video from {sec_start + meta['video_start_ms']} to "
@@ -564,6 +589,10 @@ class PackageStage:
 
         spec_data = packaged.spec.model_dump(mode="json")
         warnings = list(packaged.warnings)
+        if end_ms < requested_end:
+            warnings.append({"code": END_CLAMPED, "message": (
+                f"The VOD's video stops {requested_end - end_ms} ms before its audio does, so this clip ends "
+                f"{requested_end - end_ms} ms early, where the video ends.")})
 
         def apply(s: Session) -> None:
             if publish is not None:
