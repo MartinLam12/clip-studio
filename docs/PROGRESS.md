@@ -27,6 +27,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W4-T1) "Audio" says "Trim at most 1 s of silence per edge when no speech or action is cut" but gives no numbers. Built as: silence means 20 ms frames at or under -50 dBFS RMS on the source (`CLIPSTUDIO_TRIM_SILENCE_DB`). A 200 ms guard is kept before sound and words. Trims under 100 ms are dropped, and a clip is never trimmed below 10 s. Only edges inside a transcribed ASR window are trimmed. `CLIPSTUDIO_EDGE_TRIM=0` turns the trim off. "Action" is read as sound only; visual action is not checked. Proposal: record these numbers in "Audio". Also open: the clips API, gallery and post tracker still show the selected interval (`start_ms`/`end_ms`), not the trimmed one. The `end_clamped` case already behaves this way. Proposal: say which one the API should show.
 - (W4-A1) "Audio" says "Normalize to −14 LUFS, true peak −1 dBTP" but not how, nor what happens to near-silence. Built as: audio-only EBU R128 passes find a gain (refined until within 0.2 LU), then the render applies the gain plus a 4× oversampled lookahead limiter at −2.5 dBFS. That margin keeps the AAC-encoded file at ≤ −1 dBTP. Audio at or under −70 LUFS (the R128 absolute gate, judged before source gain) gets no gain. There is no cap on the gain, so −65 LUFS room tone gets about +51 dB. A clip that still misses ±1 LU after 5 passes is published, with `on_target: false` in `command.json`. Proposal: record the method in "Audio", and decide (a) whether to cap the gain for near-silent clips and (b) whether an off-target clip should get a warning in the UI.
 - (W5-E1) "State transitions" says a clip goes "ready → queued on edit". Packaging already set `rendering` when it queues a render, and the edit uses the same code, so an edited clip is `rendering` until its render ends. When that render fails, the clip goes back to `ready`/`needs_attention`, keeping its old video. Proposal: say "ready → rendering on edit", or decide that `queued` is wanted. Also open: (a) The API table gives `POST /jobs/{id}/retry` no response shape; built as `{job_id, retry_of}`, and only render and export jobs are accepted (others get 409 `retry_unsupported` until the generation retry exists). (b) An edit is allowed on a clip of a cancelled generation; the generation keeps showing `cancelled` while the edit renders. (c) The edit may only point at a ready source or section asset of the clip's own VOD, with matching SHA-256, and at a ready font when it draws text (422 otherwise). The spec doesn't say this.
+- (W5-E2) (a) "Section download experiment" says an edit that extends past the padded section triggers a re-fetch of the wider range. Not built: the task doesn't list it, and it needs a new ingest stage and a new pinned asset. For now the editor stops a trim at the file's video frames (± half a frame), and the server answers 422 `outside_video`. Proposal: make it its own task, or say editor trims stay inside the downloaded section in v1. (b) This settles the W4-T1 open point for the gallery: `GET /generations/{id}/clips` `start_ms`/`end_ms` are now the current spec's range (first segment in, last segment out), so trims, whether from the editor or packaging's edge-silence trim, show on the card. The selection keeps the picked interval. The post tracker still shows the selection. (c) "Browser routes" lists crop for the editor; the W5-E2 task doesn't, so crop editing is not built.
 
 ## 2026-12-03 W1-X1
 
@@ -1212,3 +1213,68 @@ Spec revision API. Commit d59de75.
   - The retry race test cannot tell the old code from the new: the save lands before the retry's first read, and the new code has no later gap. The guard holds because of how it is built, not because a test catches it.
   - "Edits kept in the form" (T39) is a front-end behaviour. The API side is checked: nothing is stored and the same body saves on the new base. The form itself comes with W5-E2.
   - An identical spec saved again still makes a new revision and render (no content-hash shortcut).
+
+## 2026-12-07 W5-E2
+
+Editor page `/clips/[id]`. The previous run committed most of it (a638526) before hitting the usage limit. This run checked it, fixed the review's defects and finished it. Code commit b8b4760.
+
+- **What changed.**
+  - Web (`web/app/clips/[id]/page.tsx`, `web/lib/specEdit.ts`):
+    - **Trim:** start and end in VOD time, by text box or ±0.5 s nudge buttons.
+    - **Caption words:** fix a word in place, or clear it to delete. Edits are kept by word index across trims.
+    - **Hook text:** at most 40 code points; empty means no hook.
+    - **Preset:** stacked, talking head or blurred safe fit. A preset is offered only when its boxes are known, and it is rebuilt as the packager builds it, with its caption and hook anchors.
+    - **Revision history with revert:** revert fetches the old spec and saves a copy as a new revision.
+    - Trims rebase and clip caption offsets, drop words left with no time, and stretch the hook to the new length.
+  - The player keeps playing the ready render while a newer revision renders. A failed render shows its error with a Retry button (`POST /jobs/{id}/retry`).
+  - T39 in the form: a 409 keeps every edit. The banner names the new current revision and offers "Save mine as revision N+1" or "Load revision N (drop my edits)".
+  - Backend:
+    - New `GET /clips/{id}/specs/{revision}`, used by revert.
+    - `GET /clips/{id}` now returns `video_range` and a `summary` for each revision.
+    - A segment outside the file's probed video frames (± 17 ms) gets 422 `outside_video`.
+    - Gallery card times come from the current spec.
+  - Gallery cards get an Edit link once the clip has a spec.
+- **Tests.** 975 backend tests pass. Web: typecheck is clean, and all 33 Playwright tests pass (unit and e2e).
+  - `web/e2e/editor.spec.ts`:
+    - Full edit flow on the real backend and renderer:
+      - Edits: trim by nudges, one word, a hook with braces, and a preset change.
+      - Client-side errors that send nothing.
+      - T39: a stale save keeps the edits, then they save on the new base.
+      - Revision 3 renders and plays at 5.0 s.
+      - Revert copies revision 1 into revision 4 exactly. Revert is held back while the form has unsaved edits.
+      - The gallery shows the hook.
+    - T40, mocked: the failed render keeps the old video and shows its error; Retry queues a new render, which plays only once ready.
+    - An unknown clip shows the not-found page.
+  - `web/e2e/specEdit.spec.ts` (14 tests): trims, word rebasing, hook, presets, the 1–90 s check in frames, the half-frame slack, and the multi-segment cases (zero-frame, overlap, segments out of source order).
+  - Backend `test_api_specs.py`:
+    - Fetching an old revision, and its 404s.
+    - `outside_video`, with the slack.
+    - `video_range` and the revision summaries.
+    - Gallery times after a trim.
+  - T32 and T34 now expect clip 1 to start at 0.2 s, since the gallery shows the spec range and packaging's edge-silence trim cuts its first 200 ms.
+- **Checks.**
+  - Screenshots are in tmp/screens/, at desktop (1280) and phone (390), and I opened and looked at all of them:
+    - `w5e2-editor-{desktop,phone}.png`
+    - `w5e2-editor-stale-*`
+    - `w5e2-editor-rendering-*` (only written when the render is still running at that moment)
+    - `w5e2-editor-saved-*`
+    - `w5e2-editor-reverted-*`
+    - `w5e2-editor-failed-*`
+  - The saved frame shows the safe-fit preset, with the hook `Edited {hook}` drawn literally and the edited word `WAIT` in the captions.
+  - The reverted frame is back to stacked facecam with "Edit me".
+  - On phone, the player stacks above the form and the word list scrolls inside its box.
+  - On desktop the player is sticky, so full-page shots taken after scrolling show it lower than the form.
+  - No renderer change, so no verify-render run.
+- **Review** (subagent). Fixed:
+  - The editor had no half-frame slack, while the packager and the server allow 17 ms. A clip packaged a few ms outside the video range could not be saved at all, not even a hook-only edit.
+  - A multi-segment trim could produce a zero-frame or overlapping segment, which the server rejects with 422. The editor now refuses it with a message.
+  - Found while testing that: a clip whose segments are not in source order failed every save with "end must be after the start". That check now applies only to single-segment clips, and the length hint adds up the segments.
+  - Text typed during a save was overwritten when the form reset from the saved spec. The fields are now disabled while saving.
+  - The stale banner could name an old revision when a newer poll answer had arrived. It now reads the current revision directly, and its buttons use that revision.
+  - Gallery card times showed the selection after a trim (see Spec proposals, W5-E2 (b)).
+  - The editor e2e test assumed revision 3 was still rendering. It now takes one snapshot of the render state and accepts either outcome.
+  - Not changed: there is no re-fetch when a trim goes past the section, and no crop editing (see Spec proposals, W5-E2 (a) and (c)).
+- **Uncertain.**
+  - No test catches the save lock (fields disabled while saving). The window is too short to hit reliably in the browser.
+  - Multi-segment clips come only from the API today (the packager makes one segment), so the editor's multi-segment paths are covered by unit tests only.
+  - The preset list never offers talking head with a stacked profile's 4:3 facecam box, as in packaging. So a streamer with only a stacked profile cannot switch a clip to talking head in the editor.

@@ -49,7 +49,7 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 ## Week 5 · Edits and convenience
 
 - [x] W5-E1 Spec revision API: POST /clips/{id}/specs with base_revision; 409 if stale; a new revision starts a final render; the old ready render stays playable until the new one validates. Tests T39, T40.
-- [ ] W5-E2 Editor page /clips/[id]: trim start/end, edit caption words, edit hook text, choose preset, revision history with revert (revert copies an old spec into a new revision). Playwright test; screenshots into tmp/screens/ and look at them.
+- [x] W5-E2 Editor page /clips/[id]: trim start/end, edit caption words, edit hook text, choose preset, revision history with revert (revert copies an old spec into a new revision). Playwright test; screenshots into tmp/screens/ and look at them.
 - [ ] W5-D1 Download all: streamed ZIP of current ready renders plus a manifest listing warnings and omitted clips; a button in the gallery. Test T41.
 - [ ] W5-R1 Gallery buttons for per-clip regenerate, generation cancel and retry, wired to the existing APIs. Playwright test; screenshots.
 
