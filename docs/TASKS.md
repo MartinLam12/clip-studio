@@ -58,4 +58,4 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 - [x] W6-C1 Cancel a generation mid-render: the process group exits, partial output is removed, ready clips stay downloadable. Test T43.
 - [x] W6-D1 Injected disk-full: clear error, no partial export and no ready row. Test T44.
 - [x] W6-S1 Local security: Host and Origin checks, CSRF token on mutations, path traversal rejected. Test T45.
-- [ ] W6-R1 Restart recovery end to end: kill the worker mid-render, restart, the job shows interrupted, retry succeeds, and reopening the generation in the UI shows the right status. Integration test plus a Playwright check.
+- [x] W6-R1 Restart recovery end to end: kill the worker mid-render, restart, the job shows interrupted, retry succeeds, and reopening the generation in the UI shows the right status. Integration test plus a Playwright check.

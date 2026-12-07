@@ -1462,3 +1462,40 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
   - New routes and error codes are listed under Spec proposals.
   - Requests from a non-browser local process (curl) can still get a token from `/session`. That process is outside the threat model the spec names.
   - "Bind both servers to 127.0.0.1" was already true: the README command, `next dev/start --hostname 127.0.0.1`, and the e2e server.
+
+## 2026-12-07 W6-R1
+
+- **What changed.** No app code changed. Recovery (lock, `interrupt_running`, orphan group stop, temp cleanup) was already built in W1-J1 and covered by T11 and T12; this task tests it end to end.
+  - New `backend/tests/fake_worker.py`: the worker as its own process with the e2e fakes (`python -m tests.fake_worker --data-dir … --fixtures-dir …`). It runs the same `Worker` loop as `app.worker`.
+  - `tests/e2e_server.py` now runs the worker as a child process and starts a new one when it exits (0.5 s pause). After 5 exits within 5 s of starting, it gives up so a broken setup fails loudly. On shutdown it sends SIGTERM, then SIGKILL after 60 s. Before this, the worker ran as a thread in the server process.
+  - Gallery: a step whose error code is `interrupted` now reads "Rendering clips was interrupted: the worker stopped during this step. Retry runs it again." instead of "… failed: worker stopped while running". The clip badge is still "Failed", because the spec's clip states have no interrupted. This uses a new `failureLine` in `web/lib/status.ts`, and the clip error has `data-testid="clip-error"` with a `data-code` attribute.
+- **Tests.**
+  - `tests/integration/test_restart_recovery.py`: a manual generation with 2 clips (A 2 s, B 52 s) runs through the real API and a real worker process. Once A is ready and B's ffmpeg is writing, the worker gets SIGKILL. The test then checks:
+    - Before the restart: B's job is still `running`, and `/renders/{B}/file` gives 409. No B video exists and no ready row. A downloads byte-identical. The generation reads `running/render`.
+    - After a new worker process starts: B's job is `interrupted`, the orphan ffmpeg group is stopped (it is asserted alive just before the restart), and the temp folder is gone.
+    - The generation is `partial`/`done`, with counts 2/1 ready/1 failed. Its one error is `(B's job, render, B, interrupted)`, and `retryable` is true. Clip B is `failed` with `error.code=interrupted` and a per-clip retry.
+    - POST retry re-queues only B's render, and the generation ends `completed`. A's render URL and bytes are unchanged. B's jobs are `[interrupted/1, succeeded/2]`, both exports are ready, and the ZIP has 2 videos.
+  - `web/e2e/restart.spec.ts` follows the same flow through the real UI and proxy. It finds B's render by its ffmpeg reading this run's VOD, reads the pid from `data/worker.lock`, and sends SIGKILL. It waits for a new live worker pid, then reopens `/generations/{id}` and checks:
+    - "Partly done" and "1 of 2 clips ready"
+    - A has Download; B shows `data-status=failed` and the interrupted text, with Regenerate and "Retry failed" shown
+    - no partial render file is left
+  - Clicking "Retry failed" then gives "Completed", "2 of 2 clips ready" and 2 downloads.
+- **Checks.**
+  - Backend: 1092 passed.
+  - Web: `tsc` clean, Playwright 38 passed (twice, including every older spec against the new worker process).
+  - Mutation check: with `interrupt_running` disabled, the integration test fails ("restart did not mark B's job interrupted"). The change was reverted, and its failure path left no stray ffmpeg.
+  - Screenshots, looked at:
+    - `tmp/screens/w6r1-interrupted-desktop.png` and `-phone.png`: Partly done, Retry failed, B shows "No video" and the interrupted line
+    - `tmp/screens/w6r1-retried-desktop.png` and `-phone.png`: Completed, both clips playable
+    - Layout is fine at both widths.
+- **Review** (subagent). Fixed:
+  - The orphan-group check could pass if ffmpeg finished on its own. B is now 52 s, and the group is asserted alive right before the restart.
+  - The kill now happens straight after detection, before the slower API calls.
+  - The `finally` kills B's ffmpeg group and disposes the engine if the test fails early.
+  - Playwright matched any partial render. It now matches this VOD's ffmpeg, and accepts Queued or Running at first.
+  - The lock-file pid could be read empty mid-rewrite; it now requires a positive, live, different pid.
+  - The supervisor could crash-loop silently; it now gives up after 5 quick exits.
+  - A self-compared `warning` count was removed.
+- **Uncertain.**
+  - The Playwright test reads `../tmp/e2e/data` and signals processes, so it only works with the local e2e backend from `playwright.config.ts`. That is the only way the suite runs.
+  - The Playwright test reads the ffmpeg command with `ps`. That works on macOS and Linux.
