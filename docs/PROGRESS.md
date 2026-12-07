@@ -24,6 +24,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W4-X2) "Moment scoring > Bin" says "Chat: messages per bin" and does not mention the bot/command filter that is now built. Proposal: add "excluding bot accounts (`CLIPSTUDIO_CHAT_BOTS`) and messages starting with "!"" to that row. Also open: Twitch alert texts with no bot sender (Hype Train, "gifted", "subscribed": 169 on VOD 2949545691) are not filtered. They may come from a bot account, which only a fresh chat download (now with senders) can show.
 - (W4-X3) "Moment scoring > Select" says the second deduplication reruns the IoU rule and does not mention the near-duplicate rule that is now built. Proposal: add "and drops a clip that overlaps a higher-ranked selected clip by more than 5 s (`CLIPSTUDIO_MAX_OVERLAP_S`; empty turns it off), tuned on one VOD (2949545691)". Note that with clips of 10 s or more, IoU ≥ 0.5 always means more than 5 s of overlap, so at the default the IoU rule no longer changes any result.
 - (W4-L1) "Layout decision" row 2 says "No profile". Built literally: the face check runs only when the generation has no profile. A draft (unconfirmed) profile, or one whose geometry doesn't match, still goes straight to safe fit without a face check. Proposal: say whether an unusable profile should fall through to the face check. Also, "large" and "safe bounds" have no numbers in the spec. Built as face height ≥ 15 % of the frame, confidence ≥ 0.5, exactly one such face per counted frame, and a fixed 9:16 crop that keeps every counted face 5 % of the crop size away from its edges. Proposal: record these as starting values next to the 80 %. Note that a face hidden for a moment (hands over the face, looking down) counts as a miss: on a real 16 s Just Chatting window, 2 of 8 frames were like that, so the clip got safe fit (see the W4-L1 entry).
+- (W4-T1) "Audio" says "Trim at most 1 s of silence per edge when no speech or action is cut" but gives no numbers. Built as: silence means 20 ms frames at or under -50 dBFS RMS on the source (`CLIPSTUDIO_TRIM_SILENCE_DB`). A 200 ms guard is kept before sound and words. Trims under 100 ms are dropped, and a clip is never trimmed below 10 s. Only edges inside a transcribed ASR window are trimmed. `CLIPSTUDIO_EDGE_TRIM=0` turns the trim off. "Action" is read as sound only; visual action is not checked. Proposal: record these numbers in "Audio". Also open: the clips API, gallery and post tracker still show the selected interval (`start_ms`/`end_ms`), not the trimmed one. The `end_clamped` case already behaves this way. Proposal: say which one the API should show.
 
 ## 2026-12-03 W1-X1
 
@@ -1082,3 +1083,42 @@ Face check for streamers without a profile (`app/facecheck.py`, used by `app/lay
   - Captions sit at y≈0.70 in talking-head, and a face low in the frame could be covered. The safe-bounds check doesn't look at this (spec silent).
   - The face check doesn't run for draft profiles (see Spec proposals), and Lacy's profile is still a draft (W2-P2).
   - Thresholds were tuned on one stream.
+
+## 2026-12-07 W4-T1
+Edge silence trim (`app/edgetrim.py`). `PackageStage` in `app/pipeline.py` calls it before the face check and packaging. The spec segment, the caption offsets, the hook length and the face-check frames all use the trimmed interval.
+
+- **The rule** (also under Spec proposals):
+  - The source audio is decoded at each edge: 1.2 s, 16 kHz mono, seeked by VOD time as the renderer does. It is cut into 20 ms frames.
+  - A frame is silent at or under -50 dBFS RMS. A frame that can't be read (audio ends early, or the clip starts before the file) counts as sound.
+  - Head trim = run of silent frames from the start − 200 ms, capped at 1 s, and stopping 200 ms before any transcript word. The tail is the same, mirrored.
+  - Only parts inside a transcribed ASR window are trimmed. Where ASR failed or isn't set up (`NoAsr`), speech is unknown, so nothing is trimmed (`no_transcript`).
+  - Trims under 100 ms are dropped, and the result stays ≥ 10 s. A clip under 10 s isn't touched.
+  - No audio, a probe or ffmpeg error, a timeout, or any other error gives no trim and never fails the clip. Cancellation still stops the job.
+  - The decision (code, head_ms, tail_ms, reason) is stored as `clips.layout_json.edge_trim`, so the API's `layout` shows it.
+- **Tests** (913 backend tests pass):
+  - `tests/unit/test_edgetrim.py`, T38:
+    - 1 s cap per edge; the guard before sound.
+    - Words in silent audio are kept, and a word crossing an edge stops the trim.
+    - A short bang inside the silence is not cut, and unreadable frames count as sound.
+    - Edges without a transcript are not trimmed. Also the 100 ms minimum, the 10 s floor, and the threshold and env switches.
+    - Frame levels: -3 dBFS for a full-scale sine, -inf for digital zero, +inf for missing frames.
+    - A Hypothesis property test (400 cases, random levels, words and failed windows): ≤ 1 s per edge; the cut plus the guard is all read, silent frames; no word within 200 ms of a cut; every cut inside one transcribed window; length ≥ 10 s.
+  - `tests/integration/test_edge_trim.py` uses real ffmpeg on a 40 s file with a tone in [3, 13) and [20, 35) s:
+    - 1 s trimmed per edge, and trims stop 200 ms before the tone (±40 ms).
+    - Seeking through a section offset; a clip starting before the file gets no head trim; a word in the silence is kept.
+    - No audio, a broken file, no transcript, the env switch, and cancellation.
+    - Through the worker: [1.0, 14.5) s becomes [2.0, 13.5), with captions rebased, the hook at 11.5 s and the render at 345 frames. A word at 35.6 s in silent audio keeps the second clip's tail. With NoAsr, nothing is trimmed.
+- **verify-render.** `tmp/verify_render.py` renders all three presets. Each is h264/aac, 1080×1920, 30 fps, 300 frames, and the flash and beep line up at 2.0 / 4.5 s. Sheets `tmp/frames/{stacked-facecam,talking-head,safe-fit-blur}/sheet.png` look right: no bars, hook and captions in frame, no gap row in stacked. The renderer itself is unchanged.
+  - Trimmed clip end to end (`tmp/w4t1/verify.py`): h264/aac, 1080×1920, 30 fps, 345 frames. The tone in the render runs from 1.000 s to 11.000 s, as expected for a clip starting at VOD 2.0 s.
+  - Frames `tmp/frames/w4t1-trimmed/{10,50,90}.png` show testsrc timecodes 3.167 / 7.767 / 12.367 s, i.e. VOD 2.0 s + output time. Video and audio are cut together. Captions appear only at output 2–4.4 s, and the safe-fit layout has no bars. Sheet: `tmp/frames/w4t1-trimmed/sheet.png`.
+- **Real VOD** (`tmp/w4t1/levels.py`, read-only on data/): the 11 existing clips of vod_92b768cb5e9a3bfc.
+  - Refinement already snaps edges to words, so at -50 dBFS (and with no transcript check) only 2 clips would lose 100 and 200 ms at the tail, and none at the head.
+  - The streamer's room is near digital silence (clip p10 around -90 dBFS), so -50 is far above the noise floor. A stream with constant music would never trim at this threshold.
+- **Review** (subagent): no seek, rule or test defects found. Fixed:
+  - Quiet speech under -50 dBFS could be trimmed where ASR had failed. The trim now needs a transcript at the edge.
+  - Unexpected error types would have failed the clip. All errors except cancellation now give no trim.
+  - Not fixed: the API still shows the selected interval, not the trimmed one (Spec proposals).
+- **Uncertain.**
+  - The threshold and guard are tuned on synthetic audio and one real VOD.
+  - "Action" means sound only.
+  - The audio-start offset inside a section (audio vs. container start) is not corrected; the 200 ms guard covers it.
