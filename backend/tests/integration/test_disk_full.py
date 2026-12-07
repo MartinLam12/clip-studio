@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, proc, render_stage
@@ -132,7 +134,7 @@ def test_t44_ffmpeg_out_of_space(vod_media, tmp_path, monkeypatch):
         return real_run(argv, **kw)
 
     _, stages = fake_stages(vod_media)
-    with TestClient(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
+    with api_client(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
         gen_id, clip_id = start(client, "t44-ffmpeg")
         monkeypatch.setattr(renderer.proc, "run", full_disk_ffmpeg)
         run_all(w)
@@ -155,7 +157,7 @@ def test_t44_enospc_writing_render_manifest(vod_media, tmp_path, monkeypatch):
         raise OSError(errno.ENOSPC, "No space left on device", str(partial))
 
     _, stages = fake_stages(vod_media)
-    with TestClient(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
+    with api_client(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
         gen_id, clip_id = start(client, "t44-manifest")
         monkeypatch.setattr(render_stage, "write_synced", full_disk_write)
         run_all(w)
@@ -178,7 +180,7 @@ def test_t44_enospc_during_export_copy(vod_media, tmp_path, monkeypatch):
         return real_copy(src, dst, *a, **kw)
 
     _, stages = fake_stages(vod_media)
-    with TestClient(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
+    with api_client(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
         gen_id, clip_id = start(client, "t44-export")
         monkeypatch.setattr(export_mod.shutil, "copyfile", full_disk_copy)
         run_all(w)
@@ -225,7 +227,7 @@ def test_t44_disk_full_on_rerender_keeps_prior_ready_render(vod_media, tmp_path,
         return real_run(argv, **kw)
 
     _, stages = fake_stages(vod_media)
-    with TestClient(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
+    with api_client(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
         gen_id, clip_id = start(client, "t44-rerender")
         run_all(w)
         before = client.get(f"/clips/{clip_id}").json()
@@ -273,7 +275,7 @@ def test_t44_render_disk_check_before_ffmpeg(vod_media, tmp_path, monkeypatch):
         return real_run(argv, **kw)
 
     _, stages = fake_stages(vod_media, render=RenderStage(disk_reserve_bytes=1 << 62))
-    with TestClient(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
+    with api_client(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=0.2) as w:
         gen_id, clip_id = start(client, "t44-check")
         monkeypatch.setattr(renderer.proc, "run", watch)
         run_all(w)

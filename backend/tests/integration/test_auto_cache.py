@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, generations
@@ -51,7 +53,7 @@ def run(tmp_path_factory):
     transcriber = FakeTranscriber()
     _, stages = fake_stages(media, transcriber=transcriber, chat=FakeChat(CHAT), duration_s=VOD_S)
     stages["package"] = Noop()
-    client = TestClient(create_app(data))
+    client = api_client(create_app(data))
     client.__enter__()
     eng = db.make_engine(data / "app.db")
 

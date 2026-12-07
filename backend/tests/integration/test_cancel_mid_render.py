@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, proc
@@ -86,7 +88,7 @@ def vod_media(fixtures, tmp_path):
 def test_t43_cancel_generation_mid_render(vod_media, tmp_path):
     data = tmp_path / "data"
     _, stages = fake_stages(vod_media, render=RecordingRender())
-    with TestClient(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=HEARTBEAT_S) as w:
+    with api_client(create_app(data)) as client, Worker(data, stages=stages, heartbeat_s=HEARTBEAT_S) as w:
         res = client.post("/generations", json={"source_url": URL, "permission_confirmed": True, "mode": "manual",
                                                 "intervals": INTERVALS}, headers={"Idempotency-Key": "t43"})
         assert res.status_code == 202, res.text

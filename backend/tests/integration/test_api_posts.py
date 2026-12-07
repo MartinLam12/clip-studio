@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db
@@ -26,7 +28,7 @@ def data_dir(tmp_path) -> Path:
 
 @pytest.fixture
 def client(data_dir):
-    with TestClient(create_app(data_dir)) as c:
+    with api_client(create_app(data_dir)) as c:
         yield c
 
 

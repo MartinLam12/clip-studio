@@ -4,6 +4,7 @@
 // first 30 s). Screenshots at desktop and phone widths go to ../tmp/screens/.
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import path from "node:path";
+import { csrfHeaders } from "./csrf";
 
 const SCREENS = path.resolve(__dirname, "../../tmp/screens");
 const VOD_URL = "https://www.twitch.tv/videos/222222222";
@@ -41,8 +42,9 @@ async function numbers(page: Page, kind: "Face" | "Gameplay") {
 
 test("layout setup and post tracker", async ({ page, request }) => {
   // A finished one-clip generation with no streamer profile.
+  const csrf = await csrfHeaders(request);
   const created = await request.post("/api/generations", {
-    headers: { "Idempotency-Key": "w2u2-e2e" },
+    headers: { ...csrf, "Idempotency-Key": "w2u2-e2e" },
     data: { source_url: VOD_URL, permission_confirmed: true, mode: "manual", intervals: [{ start_ms: 3_000, end_ms: 9_000, hook_text: "Setup test" }] },
   });
   expect(created.status()).toBe(202);
@@ -161,7 +163,7 @@ test("layout setup and post tracker", async ({ page, request }) => {
   await expect(page.getByTestId("layout-banner")).toHaveCount(0);
 
   // A profile with no VOD has no frames, but its details can still be edited.
-  const bare = await (await request.post("/api/profiles", { data: { name: "No Video Yet" } })).json();
+  const bare = await (await request.post("/api/profiles", { headers: csrf, data: { name: "No Video Yet" } })).json();
   await page.goto(`/profiles/${bare.id}`);
   await expect(page.getByTestId("no-frames")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save details" })).toBeVisible();

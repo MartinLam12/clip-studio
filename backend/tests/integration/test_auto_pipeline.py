@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, generations, jobs, proc
@@ -102,7 +104,7 @@ class FailRanks(RenderStage):
 @pytest.fixture(scope="module")
 def completed(vod, tmp_path_factory):
     data = tmp_path_factory.mktemp("auto_completed") / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         res = client.post("/generations", json=auto(), headers={"Idempotency-Key": "auto"})
         transcriber = FakeTranscriber()
         _, stages = stages_for(vod, transcriber=transcriber)
@@ -179,7 +181,7 @@ def test_auto_pipeline_shape(completed):
 def test_t31_fan_out_dispatched_twice(vod, tmp_path):
     """Two analyze runs for one generation, both computed before either commits, then a third later."""
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         gen_id = client.post("/generations", json=auto(), headers={"Idempotency-Key": "k"}).json()["generation_id"]
     _, stages = stages_for(vod, transcriber=FakeTranscriber())
     stage: AnalyzeStage = stages["analyze"]
@@ -230,7 +232,7 @@ def test_t31_fan_out_dispatched_twice(vod, tmp_path):
 # --- T32: partial / failed / empty / cancelled ---------------------------
 
 def _run_auto(vod, data: Path, body: dict, **stage_kw) -> tuple[TestClient, str, dict]:
-    client = TestClient(create_app(data))
+    client = api_client(create_app(data))
     client.__enter__()
     res = client.post("/generations", json=body, headers={"Idempotency-Key": "k"})
     assert res.status_code == 202, res.text
@@ -441,7 +443,7 @@ def test_changed_audio_is_never_transcribed_or_cached(vod, tmp_path):
 
 
 def test_auto_rejects_intervals_and_manual_rejects_analysis_overrides(tmp_path):
-    with TestClient(create_app(tmp_path / "data")) as client:
+    with api_client(create_app(tmp_path / "data")) as client:
         r = client.post("/generations", json=auto(intervals=[{"start_ms": 0, "end_ms": 5_000}]),
                         headers={"Idempotency-Key": "a"})
         assert r.status_code == 422 and r.json()["code"] == "intervals_not_allowed"
@@ -489,7 +491,7 @@ def test_w4x2_bot_and_command_bursts_make_no_clip(vod, tmp_path):
     assert not any(abs(p - 102_500) <= 15_000 for p in chat_peaks(unfiltered))
 
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         res = client.post("/generations", json=auto(), headers={"Idempotency-Key": "bots"})
         assert res.status_code == 202, res.text
         _, stages = fake_stages(vod, chat=AttributedChat(), duration_s=VOD_S, transcriber=FakeTranscriber())
@@ -517,7 +519,7 @@ def test_w4x3_overlap_setting_reaches_select_and_is_recorded(vod, tmp_path, monk
 
     monkeypatch.setattr(sl, "select", spy)
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         res = client.post("/generations", json=auto(), headers={"Idempotency-Key": "ov"})
         assert res.status_code == 202, res.text
         _, stages = stages_for(vod, transcriber=FakeTranscriber())

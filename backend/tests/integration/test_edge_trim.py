@@ -12,6 +12,8 @@ import threading
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, edgetrim, proc
@@ -119,7 +121,7 @@ INTERVALS = [{"start_ms": 1_000, "end_ms": 14_500, "hook_text": "Trimmed"}, {"st
 
 def _generate(media, tmp_path, transcriber):
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         res = client.post("/generations", json={"source_url": URL, "permission_confirmed": True, "mode": "manual",
                                                 "intervals": INTERVALS}, headers={"Idempotency-Key": "trim"})
         assert res.status_code == 202, res.text

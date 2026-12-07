@@ -110,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data-dir", type=Path, required=True)
     p.add_argument("--fixtures-dir", type=Path, default=REPO / "tmp" / "e2e" / "fixtures")
     p.add_argument("--port", type=int, default=8001)
+    p.add_argument("--web-origin", action="append", default=None,
+                   help="a web origin allowed to call the API (repeatable); default the app's default")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -121,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     media = ensure_fixtures(args.fixtures_dir.resolve())
     auto_media = ensure_auto_vod(args.fixtures_dir.resolve())
 
-    app = create_app(data)
+    app = create_app(data, allowed_origins=args.web_origin)
     stop = threading.Event()
 
     def work() -> None:

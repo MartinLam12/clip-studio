@@ -22,7 +22,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `uv run python -m tests.e2e_server --data-dir ../tmp/e2e/data --port ${API_PORT}`,
+      command: `uv run python -m tests.e2e_server --data-dir ../tmp/e2e/data --port ${API_PORT} --web-origin http://127.0.0.1:${WEB_PORT}`,
       cwd: "../backend",
       url: `http://127.0.0.1:${API_PORT}/profiles`,
       timeout: 600_000,

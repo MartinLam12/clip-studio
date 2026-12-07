@@ -8,6 +8,8 @@ import subprocess
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, facecheck
@@ -105,7 +107,7 @@ def test_real_detector_finds_no_face_in_the_facecam_fixture(facecam, tmp_path):
 
 def _generate(vod_media, tmp_path, detector):
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         res = client.post("/generations", json={"source_url": URL, "permission_confirmed": True, "mode": "manual",
                                                 "intervals": INTERVALS}, headers={"Idempotency-Key": "fc"})
         assert res.status_code == 202, res.text
@@ -160,7 +162,7 @@ def test_pipeline_without_detector_is_safe_fit_with_reason(vod_media, tmp_path):
     from app.pipeline import PackageStage, YtDlpSections
 
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         gen_id = client.post("/generations", json={"source_url": URL, "permission_confirmed": True, "mode": "manual",
                                                    "intervals": INTERVALS[:1]},
                              headers={"Idempotency-Key": "nd"}).json()["generation_id"]
@@ -177,7 +179,7 @@ def _one_clip_with_default_detector(vod_media, tmp_path):
     from app.pipeline import PackageStage, YtDlpSections
 
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         gen_id = client.post("/generations", json={"source_url": URL, "permission_confirmed": True, "mode": "manual",
                                                    "intervals": INTERVALS[:1]},
                              headers={"Idempotency-Key": "dd"}).json()["generation_id"]

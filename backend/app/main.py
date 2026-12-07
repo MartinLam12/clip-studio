@@ -1,11 +1,14 @@
 """FastAPI app (docs/SPEC.md "API and routes").
 
 Errors are ``{code, message, retryable}``: 422 invalid input, 404 unknown ID,
-409 wrong state. The app binds to 127.0.0.1 (see AGENTS.md); Host/Origin and
-CSRF checks come with T45 (Week 6).
+409 wrong state. The app binds to 127.0.0.1 (see AGENTS.md) and every request
+passes the Host, Origin, CSRF and JSON-only checks in app/security.py; the web
+client gets its CSRF token from ``GET /session``.
 
 Run: ``uvicorn app.main:app --host 127.0.0.1 --port 8000`` (data folder from
-``CLIPSTUDIO_DATA``, default ``<repo>/data``). The database is migrated on
+``CLIPSTUDIO_DATA``, default ``<repo>/data``; web origins allowed to call it
+from ``CLIPSTUDIO_ALLOWED_ORIGINS``, comma-separated, default
+``http://127.0.0.1:3000,http://localhost:3000``). The database is migrated on
 startup, not at import.
 """
 
@@ -18,7 +21,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Header, Query, Request
+from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -26,7 +29,7 @@ from sqlmodel import Session, select
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import db, edits, frames, generations, posts
+from app import db, edits, frames, generations, posts, security
 from app import download_all as download_all_mod
 from app.files import resolve_data_path
 from app.layout import dump_rect, parse_rect, profile_preset, required_rects, RectError
@@ -269,8 +272,11 @@ def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
 
 # --- app ------------------------------------------------------------------
 
-def create_app(data_dir: Path | None = None) -> FastAPI:
+def create_app(data_dir: Path | None = None, *, allowed_origins: list[str] | None = None) -> FastAPI:
+    """``allowed_origins``: web origins that may call the API (default: from the environment)."""
     data_dir = Path(data_dir or os.environ.get("CLIPSTUDIO_DATA", DEFAULT_DATA_DIR)).resolve()
+    origins = security.allowed_origins(allowed_origins)
+    csrf = security.Csrf()
     state: dict[str, Any] = {}
 
     @asynccontextmanager
@@ -283,6 +289,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             state.pop("engine").dispose()
 
     app = FastAPI(title="Clip Studio", lifespan=lifespan)
+    app.add_middleware(security.SecurityMiddleware, csrf=csrf, origins=origins)
 
     def sess() -> Session:
         return db.session(state["engine"])
@@ -299,6 +306,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     async def _http(_req: Request, exc: StarletteHTTPException) -> JSONResponse:
         code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
         return _error(exc.status_code, code, str(exc.detail))
+
+    @app.get("/session")
+    def session(request: Request, response: Response) -> dict:
+        """This browser session's CSRF token; sets the session cookie if there is none."""
+        session_id = security.session_id_from(request.headers)
+        if session_id is None:
+            session_id = csrf.new_session()
+            response.set_cookie(security.SESSION_COOKIE, session_id, httponly=True, samesite="strict", path="/")
+        response.headers["Cache-Control"] = "no-store"
+        return {"csrf_token": csrf.token(session_id)}
 
     @app.get("/profiles")
     def list_profiles() -> dict:

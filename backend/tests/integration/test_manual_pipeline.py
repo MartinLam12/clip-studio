@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, proc
@@ -83,7 +85,7 @@ def body(**over):
 def t20(vod_media, tmp_path_factory):
     """One manual generation with a confirmed stacked profile, run to the end."""
     data = tmp_path_factory.mktemp("t20") / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         prof = client.post("/profiles", json={
             "name": "Lacy", "face_rect": FACE, "game_rect": GAME, "source_width": 1920, "source_height": 1080,
             "default_preset": "stacked-facecam", "confirmed": True, "rights_confirmed": True,
@@ -196,7 +198,7 @@ class Unpublished(FakeYtDlp):
 
 def test_failed_ingest_fails_every_clip(vod_media, tmp_path):
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         gen_id = client.post("/generations", json=body(), headers={"Idempotency-Key": "k"}).json()["generation_id"]
         _, stages = stages_for(vod_media)
         stages["ingest"] = IngestStage(chat=NoChat(), run=Unpublished(vod_media), disk_reserve_bytes=0)
@@ -220,7 +222,7 @@ class CrashingAsr:
 def test_asr_crash_is_a_warning_not_a_failure(vod_media, tmp_path):
     """The transcriber raises: every window is marked failed and packaging still starts."""
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         gen_id = client.post("/generations", json=body(intervals=INTERVALS[:2]),
                              headers={"Idempotency-Key": "k"}).json()["generation_id"]
         _, stages = stages_for(vod_media, transcriber=CrashingAsr())
@@ -241,7 +243,7 @@ def test_t22_one_render_fails_others_export(vod_media, tmp_path):
     """No profile and no ASR backend: safe fit with warnings; one injected render failure."""
     data = tmp_path / "data"
     fail_clip: dict = {}
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         res = client.post("/generations", json=body(), headers={"Idempotency-Key": "t22"})
         assert res.status_code == 202, res.text
         gen_id = res.json()["generation_id"]

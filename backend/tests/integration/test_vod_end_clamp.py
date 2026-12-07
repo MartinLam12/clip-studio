@@ -13,6 +13,8 @@ import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db
@@ -41,7 +43,7 @@ def short_video_media(fixtures, tmp_path_factory):
 def test_clip_at_the_vod_end_is_cut_to_the_video_end_with_a_warning(short_video_media, tmp_path):
     vod_ms = round(probe_audio(short_video_media["audio"]).duration_s * 1000)  # what ingest stores
     data = tmp_path / "data"
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         gen_id = client.post("/generations", json={
             "source_url": URL, "permission_confirmed": True, "mode": "manual",
             "intervals": [{"start_ms": vod_ms - 12_000, "end_ms": vod_ms}]},

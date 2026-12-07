@@ -13,6 +13,8 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.apiclient import api_client
 from sqlmodel import select
 
 from app import db, jobs
@@ -86,7 +88,7 @@ def test_t40_failed_edit_keeps_old_video_and_retry_promotes_only_on_success(tmp_
     fx_dir, fx = fixtures
     data = tmp_path / "data"
     stage = FlakyRender(fail_revision=2)
-    with TestClient(create_app(data)) as client:
+    with api_client(create_app(data)) as client:
         engine = db.make_engine(data / "app.db")
         base = setup_two_clips(engine, data, fx_dir / fx["facecam_layout"]["file"])
         run_worker(data, stage)

@@ -144,12 +144,53 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
+const NETWORK_ERROR = "Could not reach the Clip Studio API. Is the backend running?";
+const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const CSRF_CODES = new Set(["csrf_missing", "csrf_invalid"]);
+
+// The API wants this session's CSRF token on every mutation (GET /session sets
+// the session cookie and returns the token). Fetched once and shared; fetched
+// again if the API rejects it, e.g. after the backend restarted.
+let csrfToken: Promise<string> | null = null;
+
+function getCsrfToken(): Promise<string> {
+  if (!csrfToken) {
+    csrfToken = fetch(`${API}/session`, { cache: "no-store", credentials: "same-origin" })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as { csrf_token?: string } | null;
+        if (!res.ok || !body?.csrf_token) throw new ApiError(res.status, "csrf_unavailable", "Could not start an API session.", true);
+        return body.csrf_token;
+      })
+      .catch((e) => {
+        csrfToken = null;
+        throw e instanceof ApiError ? e : new ApiError(0, "network", NETWORK_ERROR, true);
+      });
+  }
+  return csrfToken;
+}
+
+async function send(path: string, init: RequestInit | undefined, mutating: boolean): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (mutating) headers.set("X-CSRF-Token", await getCsrfToken());
   try {
-    res = await fetch(`${API}${path}`, { cache: "no-store", ...init });
+    return await fetch(`${API}${path}`, { cache: "no-store", credentials: "same-origin", ...init, headers });
   } catch {
-    throw new ApiError(0, "network", "Could not reach the Clip Studio API. Is the backend running?", true);
+    throw new ApiError(0, "network", NETWORK_ERROR, true);
+  }
+}
+
+async function isCsrfRejection(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  const body = (await res.clone().json().catch(() => null)) as { code?: string } | null;
+  return CSRF_CODES.has(body?.code ?? "");
+}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const mutating = MUTATING.has((init?.method ?? "GET").toUpperCase());
+  let res = await send(path, init, mutating);
+  if (mutating && (await isCsrfRejection(res))) {
+    csrfToken = null; // stale (backend restarted) or no session cookie yet: one fresh try
+    res = await send(path, init, mutating);
   }
   const text = await res.text();
   let body: unknown = null;

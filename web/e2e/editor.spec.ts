@@ -4,6 +4,7 @@
 // with a word every 400 ms, real renderer). Screenshots go to ../tmp/screens/.
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import path from "node:path";
+import { csrfHeaders } from "./csrf";
 
 const SCREENS = path.resolve(__dirname, "../../tmp/screens");
 const VOD_URL = "https://www.twitch.tv/videos/333333333";
@@ -38,13 +39,15 @@ async function api<T>(request: APIRequestContext, p: string): Promise<T> {
 
 test("editor: trim, words, hook, preset, stale save, revert", async ({ page, request }) => {
   // A confirmed stacked-facecam profile, so every preset can be offered.
+  const csrf = await csrfHeaders(request);
   const profile = await (
     await request.post("/api/profiles", {
+      headers: csrf,
       data: { name: "Editor Test", face_rect: FACE, game_rect: GAME, source_width: 1920, source_height: 1080, default_preset: "stacked-facecam", confirmed: true, rights_confirmed: true },
     })
   ).json();
   const created = await request.post("/api/generations", {
-    headers: { "Idempotency-Key": "w5e2-e2e" },
+    headers: { ...csrf, "Idempotency-Key": "w5e2-e2e" },
     data: {
       source_url: VOD_URL,
       permission_confirmed: true,
@@ -105,7 +108,7 @@ test("editor: trim, words, hook, preset, stale save, revert", async ({ page, req
 
   // T39: another tab saves revision 2 first.
   const other = { ...rev1.spec, overlays: rev1.spec.overlays.map((o) => ({ ...o, text: "Other tab" })) };
-  const otherRes = await request.post(`/api/clips/${clipId}/specs`, { data: { base_revision: 1, spec: other } });
+  const otherRes = await request.post(`/api/clips/${clipId}/specs`, { headers: csrf, data: { base_revision: 1, spec: other } });
   expect(otherRes.status()).toBe(202);
 
   await page.getByTestId("save").click();
@@ -250,7 +253,8 @@ test("T40 editor: a failed render keeps the old video, shows the error and retri
   await shoot(page, "w5e2-editor-failed");
 
   await failed.getByRole("button", { name: "Retry render" }).click();
-  expect(retries).toEqual(["/api/jobs/77/retry"]);
+  // The POST waits for the CSRF token (GET /api/session) first.
+  await expect.poll(() => retries).toEqual(["/api/jobs/77/retry"]);
   await expect(page.getByTestId("rendering")).toContainText("Rendering revision 2… Revision 1 plays until it is ready.");
   await expect(page.getByTestId("render-failed")).toHaveCount(0);
   await expect(page.getByTestId("player")).toHaveAttribute("src", "/api/renders/rnd_1/file");

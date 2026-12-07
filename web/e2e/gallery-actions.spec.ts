@@ -5,6 +5,7 @@
 // generation through the proxy. Screenshots go to ../tmp/screens/.
 import { expect, test, type Page, type Route } from "@playwright/test";
 import path from "node:path";
+import { csrfHeaders } from "./csrf";
 
 const SCREENS = path.resolve(__dirname, "../../tmp/screens");
 
@@ -211,8 +212,9 @@ test("regenerate one clip, then retry the rest of a partial generation", async (
 // The real endpoint through the /api proxy: cancel right after creating, so
 // the worker has no time to finish.
 test("cancel a real generation through the API proxy", async ({ page, request }) => {
+  const csrf = await csrfHeaders(request);
   const res = await request.post("/api/generations", {
-    headers: { "Idempotency-Key": `w5r1-${Date.now()}` },
+    headers: { ...csrf, "Idempotency-Key": `w5r1-${Date.now()}` },
     data: {
       // A new VOD each run: a VOD already ready would start transcription at
       // once, and the worker could claim it before the cancel lands.
@@ -224,7 +226,11 @@ test("cancel a real generation through the API proxy", async ({ page, request })
   });
   expect(res.status()).toBe(202);
   const { generation_id } = await res.json();
-  const cancel = await request.post(`/api/generations/${generation_id}/cancel`);
+  // Without the token the API refuses it (T45).
+  const forged = await request.post(`/api/generations/${generation_id}/cancel`);
+  expect(forged.status()).toBe(403);
+  expect((await forged.json()).code).toBe("csrf_missing");
+  const cancel = await request.post(`/api/generations/${generation_id}/cancel`, { headers: csrf });
   expect(cancel.status(), await cancel.text()).toBe(202);
   expect((await cancel.json()).state).toBe("cancelled");
 
@@ -233,7 +239,7 @@ test("cancel a real generation through the API proxy", async ({ page, request })
   await expect(page.getByTestId("cancel-generation")).toHaveCount(0);
   await expect(page.getByTestId("retry-generation")).toHaveCount(0);
 
-  const again = await request.post(`/api/generations/${generation_id}/retry`);
+  const again = await request.post(`/api/generations/${generation_id}/retry`, { headers: csrf });
   expect(again.status()).toBe(409);
   expect((await again.json()).code).toBe("wrong_state");
 });
