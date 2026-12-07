@@ -36,3 +36,25 @@ To unblock a `[needs-human]` task, do what it says, then delete the tag.
 - [x] W3-F1 Auto mode fan-out, generation outcomes, cache reuse. Tests T31, T32, T33.
 - [x] W3-U1 Auto flow end to end in the UI. Playwright test T34. Screenshots into tmp/screens/ and look at them.
 - [ ] W3-EVAL [needs-human] Compare auto picks with your Week 2 picks on a held-out VOD.
+
+## Week 4 · Quality (parts that don't need a human)
+
+- [ ] W4-X1 Outro exclusion: don't select candidates that start in the final 5 min of the VOD (configurable). Use the existing exclusions hook. Unit test; record the rule in SPEC.md "Moment scoring > Select".
+- [ ] W4-X2 Chat signal ignores bots and alerts: exclude messages from a configurable bot-account list (default: Nightbot, StreamElements, Streamlabs, Fossabot, Moobot) and messages that are only commands (starting with "!"). Unit test with a synthetic donation burst; re-run scoring on gen_02e7f3b8f659288a's VOD from cached signals and report which of clips 1-12 change.
+- [ ] W4-L1 Face check for unknown streamers: sample frames per clip (1 per 2 s, 3-30), detect one large stable face with a local detector that installs on our Python 3.13 (benchmark first; if none installs, tag [needs-human] with the options). Talking-head only if the face is in >= 80% of frames and stays inside safe bounds; otherwise safe fit. Store frame times, decision and reason. Test T37. Run verify-render on the facecam fixture.
+- [ ] W4-T1 Edge silence trim: at most 1 s per edge, never cutting speech or a loud moment. Test T38.
+- [ ] W4-A1 Loudness check: rendered fixture clips measure -14 ±1 LUFS integrated and true peak <= -1 dBTP. Add an integration test.
+
+## Week 5 · Edits and convenience
+
+- [ ] W5-E1 Spec revision API: POST /clips/{id}/specs with base_revision; 409 if stale; a new revision starts a final render; the old ready render stays playable until the new one validates. Tests T39, T40.
+- [ ] W5-E2 Editor page /clips/[id]: trim start/end, edit caption words, edit hook text, choose preset, revision history with revert (revert copies an old spec into a new revision). Playwright test; screenshots into tmp/screens/ and look at them.
+- [ ] W5-D1 Download all: streamed ZIP of current ready renders plus a manifest listing warnings and omitted clips; a button in the gallery. Test T41.
+- [ ] W5-R1 Gallery buttons for per-clip regenerate, generation cancel and retry, wired to the existing APIs. Playwright test; screenshots.
+
+## Week 6 · Reliability
+
+- [ ] W6-C1 Cancel a generation mid-render: the process group exits, partial output is removed, ready clips stay downloadable. Test T43.
+- [ ] W6-D1 Injected disk-full: clear error, no partial export and no ready row. Test T44.
+- [ ] W6-S1 Local security: Host and Origin checks, CSRF token on mutations, path traversal rejected. Test T45.
+- [ ] W6-R1 Restart recovery end to end: kill the worker mid-render, restart, the job shows interrupted, retry succeeds, and reopening the generation in the UI shows the right status. Integration test plus a Playwright check.
