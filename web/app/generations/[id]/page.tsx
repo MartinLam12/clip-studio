@@ -4,7 +4,18 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { ApiError, fileUrl, getClips, getGeneration, isFinal, type ClipItem, type Generation } from "@/lib/api";
+import {
+  ApiError,
+  cancelGeneration,
+  fileUrl,
+  getClips,
+  getGeneration,
+  isFinal,
+  retryGeneration,
+  retryJob,
+  type ClipItem,
+  type Generation,
+} from "@/lib/api";
 import { stageLabel, statusLabel } from "@/lib/status";
 import { formatTime } from "@/lib/timestamps";
 
@@ -15,6 +26,28 @@ export default function GalleryPage() {
   const [gen, setGen] = useState<Generation | null>(null);
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [error, setError] = useState<ApiError | null>(null);
+  // Bumped after cancel, retry or regenerate: restarts polling, which stops at a final state.
+  const [pollKey, setPollKey] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  async function act(key: string, run: () => Promise<unknown>) {
+    setBusy(key);
+    setActionError(null);
+    try {
+      await run();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+      setPollKey((k) => k + 1); // show the new state either way
+    }
+  }
+
+  function cancel() {
+    if (!window.confirm("Stop this generation? Clips that are ready stay ready; the rest are cancelled.")) return;
+    act("cancel", () => cancelGeneration(id));
+  }
 
   // Poll both endpoints every 2 s while the generation is active; stop at a
   // final state (docs/SPEC.md "Browser routes").
@@ -45,7 +78,7 @@ export default function GalleryPage() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [id]);
+  }, [id, pollKey]);
 
   if (error?.status === 404) {
     return (
@@ -64,6 +97,10 @@ export default function GalleryPage() {
   const generationErrors = gen?.errors.filter((e) => !e.clip_id) ?? [];
   // Clips with a playable video: the ones the ZIP holds.
   const readyCount = clips.filter((c) => c.render).length;
+  const canCancel = gen !== null && !isFinal(gen.state);
+  // Retry failed or interrupted items only; a cancelled generation is not retried (the API says 409).
+  const canRetry =
+    gen !== null && isFinal(gen.state) && gen.state !== "cancelled" && (gen.errors.length > 0 || clips.some((c) => c.retry));
 
   return (
     <>
@@ -82,16 +119,44 @@ export default function GalleryPage() {
               <span>{isFinal(gen.state) ? `${gen.counts.ready} of ${total} clips ready` : stageLabel(gen.stage)}</span>
               {gen.counts.warning > 0 && <span className="hint">{gen.counts.warning} with warnings</span>}
               {gen.counts.failed > 0 && <span className="hint">{gen.counts.failed} failed</span>}
-              {readyCount > 0 && (
-                <a
-                  className="btn download-all"
-                  href={fileUrl(`/generations/${encodeURIComponent(id)}/download-all`)}
-                  download
-                  data-testid="download-all"
-                  title="One ZIP of every ready clip, with a manifest of warnings and clips left out"
-                >
-                  Download all ({readyCount})
-                </a>
+              {(readyCount > 0 || canCancel || canRetry) && (
+                <span className="gen-actions">
+                  {canRetry && (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => act("retry", () => retryGeneration(id))}
+                      disabled={busy !== null}
+                      data-testid="retry-generation"
+                      title="Run the failed or interrupted steps again; finished clips are kept"
+                    >
+                      {busy === "retry" ? "Retrying…" : "Retry failed"}
+                    </button>
+                  )}
+                  {canCancel && (
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={cancel}
+                      disabled={busy !== null}
+                      data-testid="cancel-generation"
+                      title="Stop the remaining work; ready clips stay"
+                    >
+                      {busy === "cancel" ? "Cancelling…" : "Cancel"}
+                    </button>
+                  )}
+                  {readyCount > 0 && (
+                    <a
+                      className="btn download-all"
+                      href={fileUrl(`/generations/${encodeURIComponent(id)}/download-all`)}
+                      download
+                      data-testid="download-all"
+                      title="One ZIP of every ready clip, with a manifest of warnings and clips left out"
+                    >
+                      Download all ({readyCount})
+                    </a>
+                  )}
+                </span>
               )}
             </div>
             {gen.source_url && <p className="source">{gen.source_url}</p>}
@@ -119,6 +184,11 @@ export default function GalleryPage() {
           </>
         )}
         {error && <p className="notice">{error.message} Retrying…</p>}
+        {actionError && (
+          <p className="notice" role="alert" data-testid="action-error">
+            {actionError}
+          </p>
+        )}
       </section>
 
       {gen && <LayoutBanner gen={gen} />}
@@ -131,7 +201,17 @@ export default function GalleryPage() {
       {gen?.mode === "auto" && clips.length > 0 && <p className="hint">Ranked best first.</p>}
       <div className="gallery">
         {clips.map((c) => (
-          <ClipCard key={c.id} clip={c} generationId={id} />
+          <ClipCard
+            key={c.id}
+            clip={c}
+            generationId={id}
+            // A cancelled generation stops polling, so a regenerate there would never show its result.
+            onRegenerate={
+              c.retry && gen?.state !== "cancelled" ? () => act(`clip:${c.id}`, () => retryJob(c.retry!.job_id)) : undefined
+            }
+            regenerating={busy === `clip:${c.id}`}
+            disabled={busy !== null}
+          />
         ))}
       </div>
     </>
@@ -165,7 +245,19 @@ function LayoutBanner({ gen }: { gen: Generation }) {
   );
 }
 
-function ClipCard({ clip, generationId }: { clip: ClipItem; generationId: string }) {
+function ClipCard({
+  clip,
+  generationId,
+  onRegenerate,
+  regenerating,
+  disabled,
+}: {
+  clip: ClipItem;
+  generationId: string;
+  onRegenerate?: () => void;
+  regenerating: boolean;
+  disabled: boolean;
+}) {
   const s = statusLabel(clip.status);
   const exportReady = clip.export?.status === "ready" && clip.export.url;
   const download = exportReady ? fileUrl(clip.export!.url!) : clip.render ? fileUrl(clip.render.url) : null;
@@ -177,7 +269,7 @@ function ClipCard({ clip, generationId }: { clip: ClipItem; generationId: string
         {clip.render ? (
           <video src={fileUrl(clip.render.url)} controls playsInline preload="metadata" />
         ) : (
-          <span>{clip.status === "failed" ? "No video" : `${s.label}…`}</span>
+          <span>{clip.status === "failed" || clip.status === "cancelled" ? "No video" : `${s.label}…`}</span>
         )}
       </div>
       <div className="body">
@@ -207,8 +299,24 @@ function ClipCard({ clip, generationId }: { clip: ClipItem; generationId: string
             <li>Export failed: Download gives the rendered video without the post text.</li>
           </ul>
         )}
-        {(download || clip.revision !== null) && (
+        {(download || clip.revision !== null || onRegenerate) && (
           <div className="downloads">
+            {onRegenerate && (
+              <button
+                type="button"
+                className="btn"
+                onClick={onRegenerate}
+                disabled={disabled}
+                data-testid="regenerate"
+                title={
+                  clip.retry?.stage === "export"
+                    ? "Export the post text again; the video is already ready"
+                    : "Make this clip again from the same moment; other clips are not touched"
+                }
+              >
+                {regenerating ? "Queuing…" : clip.retry?.stage === "export" ? "Retry export" : "Regenerate"}
+              </button>
+            )}
             {download && (
               <>
                 <a className="btn" href={download} download data-testid="download">

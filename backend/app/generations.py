@@ -317,15 +317,20 @@ def settings(gen: Generation) -> dict[str, Any]:
 
 # --- state ----------------------------------------------------------------
 
-def derive_state(gen: Generation, vod: Vod | None, clips: list[Clip], *, exports_active: bool = False) -> str:
+def derive_state(gen: Generation, vod: Vod | None, clips: list[Clip], *, exports_active: bool = False,
+                 stopping: bool = False) -> str:
     """docs/SPEC.md "Generation outcomes", from the clips' statuses.
 
     ``exports_active``: an export of a ready clip is still pending or running.
     The generation stays ``running`` until it settles, so the gallery keeps
     polling until every ready clip has its download.
+
+    ``stopping``: cancel was requested and a job asked to stop is still
+    running. The generation stays ``running`` (stage ``cancelling``) until it
+    ends, so the gallery sees whether its publish won.
     """
     if gen.cancel_requested:
-        return "cancelled"
+        return "running" if stopping else "cancelled"
     ok = sum(c.status in VIDEO_OK for c in clips)
     done = sum(c.status in CLIP_DONE for c in clips)
     if exports_active:
@@ -352,12 +357,21 @@ def refresh_state(session: Session, generation_id: str | None) -> str | None:
         return None
     clips = session.exec(select(Clip).where(Clip.generation_id == gen.id)).all()
     state = derive_state(gen, session.get(Vod, gen.vod_id), list(clips),
-                         exports_active=exports_active(session, gen.id))
+                         exports_active=exports_active(session, gen.id), stopping=stopping(session, gen))
     if state != gen.state:
         gen.state = state
         gen.finished_at = now_ms() if state in FINAL_STATES else None
         session.add(gen)
     return state
+
+
+def stopping(session: Session, gen: Generation) -> bool:
+    """Cancel was requested and one of its jobs, asked to stop, is still running."""
+    if not gen.cancel_requested:
+        return False
+    row = session.exec(select(Job.id).where(Job.generation_id == gen.id, Job.status == "running",
+                                            Job.cancel_requested == True)).first()  # noqa: E712
+    return row is not None
 
 
 def exports_active(session: Session, generation_id: str) -> bool:
@@ -401,6 +415,223 @@ def fail_unstarted_clips(session: Session, generation_id: str | None, status: st
     refresh_state(session, generation_id)
 
 
+# --- cancel and retry -----------------------------------------------------
+
+def _current_state(session: Session, gen: Generation) -> str:
+    clips = list(session.exec(select(Clip).where(Clip.generation_id == gen.id)).all())
+    return derive_state(gen, session.get(Vod, gen.vod_id), clips, exports_active=exports_active(session, gen.id),
+                        stopping=stopping(session, gen))
+
+
+def stop_jobs(session: Session, generation_id: str) -> None:
+    """Cancel the generation's pending jobs and flag its running ones. No commit.
+
+    The VOD's ingest job is shared with other generations and is left alone;
+    a cancelled generation is never started when it finishes (start_waiting).
+    Ready clips are untouched: a cancelled pending render or export of a
+    clip with a ready video leaves that video in place.
+    """
+    rows = session.exec(select(Job).where(Job.generation_id == generation_id,
+                                          Job.status.in_(("pending", "running")))).all()
+    for job in rows:
+        if job.status == "running":
+            job.cancel_requested = True
+            session.add(job)
+            continue
+        job.status, job.error_code, job.error_message = "cancelled", "cancelled", "generation cancelled"
+        job.finished_at = now_ms()
+        session.add(job)
+        session.flush()
+        if job.stage == "render":
+            jobs.end_render(session, job, "cancelled")
+        elif job.stage == "export":
+            jobs.end_export(session, job, "cancelled")
+        elif job.stage == "analyze":
+            end_analysis(session, generation_id, "cancelled")
+        elif job.stage == "package" and job.clip_id is not None:
+            clip = session.get(Clip, job.clip_id)
+            if clip is not None and clip.current_revision is None and clip.status in ("queued", "packaging"):
+                clip.status = "cancelled"
+                session.add(clip)
+    session.flush()
+    fail_unstarted_clips(session, generation_id, "cancelled")
+
+
+def cancel_generation(session: Session, generation_id: str) -> str:
+    """POST /generations/{id}/cancel: stop new jobs and the active subprocess; keep ready clips. Commits.
+
+    Cancelling twice is a no-op. A generation that already ended otherwise is 409.
+    """
+    gen = session.get(Generation, generation_id, populate_existing=True)
+    if gen is None:
+        raise RequestError(404, "not_found", f"no generation {generation_id!r}")
+    if gen.cancel_requested:
+        return "cancelled"
+    state = _current_state(session, gen)
+    if state in FINAL_STATES:
+        raise RequestError(409, "wrong_state", f"generation {generation_id} is {state}; nothing to cancel")
+    try:
+        gen.cancel_requested = True
+        session.add(gen)
+        session.flush()
+        stop_jobs(session, generation_id)
+        refresh_state(session, generation_id)
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+    return "cancelled"
+
+
+RETRY_FROM = ("failed", "interrupted")
+
+
+def retry_targets(session: Session, gen: Generation) -> list[Job]:
+    """The latest attempts that ended failed or interrupted and can still matter.
+
+    A render of a revision the clip has moved past, or an export of a render
+    that is no longer the clip's video, is left out: it could never be used.
+    """
+    out = []
+    for job in generation_jobs(session, gen):
+        if job.status not in RETRY_FROM:
+            continue
+        if job.stage == "render":
+            render = jobs.render_for_job(session, job.id)
+            clip = session.get(Clip, render.clip_id) if render else None
+            if clip is None or clip.current_revision != render.spec_revision:
+                continue
+        elif job.stage == "export":
+            clip = session.get(Clip, job.clip_id) if job.clip_id else None
+            if clip is None or clip.ready_render_id is None or \
+                    _base_key(job.run_key) != jobs.export_run_key(clip.ready_render_id):
+                continue
+        out.append(job)
+    return out
+
+
+def clip_retry_job(session: Session, gen: Generation, clip: Clip, targets: list[Job] | None = None) -> Job | None:
+    """The failed package, render or export job a per-clip regenerate retries, if any.
+
+    None in a cancelled generation: what you stopped is not restarted clip by clip.
+    """
+    if gen.cancel_requested:
+        return None
+    targets = retry_targets(session, gen) if targets is None else targets
+    own = [j for j in targets if j.clip_id == clip.id and j.stage in ("package", "render", "export")]
+    return max(own, key=lambda j: j.id) if own else None
+
+
+def _requeue_unstarted(session: Session, generation_id: str, clip_id: str | None = None) -> None:
+    """Failed clips that never got a spec go back to queued (their start is being retried)."""
+    q = select(Clip).where(Clip.generation_id == generation_id, Clip.status == "failed",
+                           Clip.current_revision == None)  # noqa: E711
+    if clip_id is not None:
+        q = q.where(Clip.id == clip_id)
+    for clip in session.exec(q).all():
+        clip.status = "queued"
+        session.add(clip)
+
+
+def requeue_package(session: Session, job: Job) -> int:
+    """Queue a new attempt of a failed or interrupted package job; its clip goes back to queued. No commit."""
+    new_id = jobs.retry(session, job.id, commit=False)
+    if job.clip_id is not None and job.generation_id is not None:
+        _requeue_unstarted(session, job.generation_id, job.clip_id)
+    return new_id
+
+
+def reopen(session: Session, gen: Generation) -> None:
+    """A retry was queued: the generation is active again until its clips settle. No commit."""
+    vod = session.get(Vod, gen.vod_id)
+    gen.state = "running" if vod is not None and vod.state == "ready" else "queued"
+    gen.finished_at = None
+    session.add(gen)
+    session.flush()
+    refresh_state(session, gen.id)
+
+
+def _needs_start(session: Session, gen: Generation) -> str | None:
+    """A generation whose VOD failed to ingest never got its first job.
+
+    When another generation's retry re-imports the shared VOD, this one is
+    left ``failed``, and start_waiting only starts ``queued`` generations.
+    "now": the VOD is ready, queue the first job. "wait": the VOD is
+    importing again, go back to ``queued``. None: nothing to start.
+    """
+    if selection(gen).get("frozen"):
+        return None
+    first = first_job(gen)
+    has_first = session.exec(select(Job.id).where(
+        (Job.run_key == first.run_key) | Job.run_key.startswith(f"{first.run_key}#retry", autoescape=True))).first()
+    vod = session.get(Vod, gen.vod_id)
+    if has_first is not None or vod is None:
+        return None
+    if vod.state == "ready":
+        return "now"
+    if vod.state == "importing" and gen.state != "queued":
+        return "wait"
+    return None
+
+
+def can_retry(session: Session, gen: Generation) -> bool:
+    """Would POST /generations/{id}/retry queue anything (or restart the generation)?"""
+    if gen.cancel_requested:
+        return False
+    return bool(retry_targets(session, gen)) or _needs_start(session, gen) is not None
+
+
+def retry_generation(session: Session, generation_id: str) -> list[dict[str, Any]]:
+    """POST /generations/{id}/retry: retry failed or interrupted items only. Commits.
+
+    Each retry is a new job row (``attempt + 1``). Transcripts are cached by
+    input hash, so a retried transcription or analysis reuses every complete
+    ASR window it already has. A cancelled generation is not retried (409).
+    """
+    from app.ingest_stage import ingest_run_key  # ingest_stage imports this module
+
+    gen = session.get(Generation, generation_id, populate_existing=True)
+    if gen is None:
+        raise RequestError(404, "not_found", f"no generation {generation_id!r}")
+    if gen.cancel_requested:
+        raise RequestError(409, "wrong_state", f"generation {generation_id} was cancelled; start a new one")
+    try:
+        targets = retry_targets(session, gen)
+        retried: list[dict[str, Any]] = []
+        restart = False
+        for job in targets:
+            if job.stage == "ingest" and _base_key(job.run_key) != ingest_run_key(gen.vod_id):
+                continue
+            if job.stage == "package":
+                new_id = requeue_package(session, job)
+            elif job.stage == "export":
+                new_id = jobs.requeue_export(session, job)
+            else:
+                new_id = jobs.retry(session, job.id, commit=False)
+            restart = restart or job.stage in ("ingest", "transcribe", "analyze")
+            retried.append({"job_id": new_id, "retry_of": job.id, "stage": job.stage, "clip_id": job.clip_id})
+        session.flush()
+        need = _needs_start(session, gen)
+        if need == "now":
+            first = first_job(gen)
+            new_id = jobs.enqueue(session, first)
+            if new_id is not None:
+                retried.append({"job_id": new_id, "retry_of": None, "stage": first.stage, "clip_id": None})
+        if need is not None:
+            restart = True  # "wait": queued again, so start_waiting starts it when the VOD is ready
+        if not retried and need is None:
+            raise RequestError(409, "nothing_to_retry", f"generation {generation_id} has no failed or interrupted items")
+        if restart:
+            _requeue_unstarted(session, gen.id)
+        session.flush()
+        reopen(session, gen)
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+    return retried
+
+
 # --- views ----------------------------------------------------------------
 
 def _base_key(run_key: str) -> str:
@@ -431,12 +662,15 @@ def _error_json(j: Job) -> dict[str, Any]:
 def generation_json(session: Session, gen: Generation) -> dict[str, Any]:
     vod = session.get(Vod, gen.vod_id)
     clips = list(session.exec(select(Clip).where(Clip.generation_id == gen.id)).all())
-    state = derive_state(gen, vod, clips, exports_active=exports_active(session, gen.id))
+    state = derive_state(gen, vod, clips, exports_active=exports_active(session, gen.id),
+                         stopping=stopping(session, gen))
     latest = generation_jobs(session, gen)
     active = [j for j in latest if j.status in ("pending", "running")]
     stage = "done"
     if state not in FINAL_STATES:
-        if vod is not None and vod.state == "importing":
+        if gen.cancel_requested:
+            stage = "cancelling"
+        elif vod is not None and vod.state == "importing":
             stage = "ingest"
         elif active:
             stage = min((j.stage for j in active),
@@ -461,6 +695,8 @@ def generation_json(session: Session, gen: Generation) -> dict[str, Any]:
             "failed": sum(c.status == "failed" for c in clips),
         },
         "errors": errors,
+        # POST /generations/{id}/retry has something to do (same rules as retry_generation).
+        "retryable": can_retry(session, gen),
         "profile": None if profile is None else {"id": profile.id, "name": profile.name,
                                                  "confirmed": profile.confirmed},
         "created_at": gen.created_at,

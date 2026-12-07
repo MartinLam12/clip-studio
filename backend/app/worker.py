@@ -34,7 +34,7 @@ from sqlmodel import Session, select
 
 from app import db, jobs, proc
 from app.jobs import Outcome
-from app.models import Asset, Export, Job, Render
+from app.models import Asset, Export, Generation, Job, Render
 
 log = logging.getLogger("clipstudio.worker")
 
@@ -296,6 +296,7 @@ class Worker:
                 try:
                     jobs.succeed(s, job.id, outcome)
                     log.info("job %s succeeded", job.id)
+                    self._after_cancelled_success(s, job.id)
                     return
                 except Exception as e:
                     log.exception("job %s: could not record success", job.id)
@@ -309,6 +310,26 @@ class Worker:
             else:
                 jobs.fail(s, job.id, "internal", f"{type(outcome).__name__}: {outcome}", on_end=self._on_end)
                 log.error("job %s failed: %r", job.id, outcome)
+
+    @staticmethod
+    def _after_cancelled_success(s: Session, job_id: int) -> None:
+        """A job asked to stop finished anyway (the publish wins). If its
+        generation was cancelled, the jobs its success queued do not start."""
+        from app import generations  # generations imports jobs, which this module uses
+
+        job = s.get(Job, job_id, populate_existing=True)
+        if job is None or not job.cancel_requested or job.generation_id is None:
+            return
+        gen = s.get(Generation, job.generation_id, populate_existing=True)
+        if gen is None or not gen.cancel_requested:
+            return
+        try:
+            generations.stop_jobs(s, gen.id)
+            generations.refresh_state(s, gen.id)
+            s.commit()
+        except BaseException:
+            s.rollback()
+            raise
 
     def _beat_once(self, job_id: int, cancel: threading.Event) -> None:
         with db.session(self.engine) as s:

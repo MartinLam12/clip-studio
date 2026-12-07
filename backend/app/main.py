@@ -224,6 +224,7 @@ def _video_sources(data_dir: Path, session: Session, vod_id: str) -> list[frames
 def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
     """Clips in rank order with status, ready render link, export, warnings and hook text."""
     clips = {c.id: c for c in s.exec(select(Clip).where(Clip.generation_id == gen.id)).all()}
+    targets = generations.retry_targets(s, gen)
     failures: dict[str, dict] = {}
     for err in generations.generation_json(s, gen)["errors"]:
         if err["clip_id"]:
@@ -241,6 +242,7 @@ def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
                     None) if spec else item.get("hook_text")
         render = s.get(Render, clip.ready_render_id) if clip.ready_render_id else None
         exp = s.exec(select(Export).where(Export.render_id == render.id)).first() if render else None
+        retry_job = generations.clip_retry_job(s, gen, clip, targets)
         out.append({
             "id": clip.id,
             "rank": item["rank"],
@@ -259,6 +261,8 @@ def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
                                                    "url": f"/renders/{render.id}/file"},
             "export": None if exp is None else {"id": exp.id, "status": exp.status,
                                                 "url": f"/exports/{exp.id}/file" if exp.status == "ready" else None},
+            # Per-clip regenerate: POST /jobs/{job_id}/retry of this clip's failed package, render or export.
+            "retry": None if retry_job is None else {"job_id": retry_job.id, "stage": retry_job.stage},
         })
     return out
 
@@ -384,6 +388,25 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         with sess() as s:
             gen = _generation(s, generation_id)
             return {"generation_id": gen.id, "clips": _clips_json(s, gen)}
+
+    @app.post("/generations/{generation_id}/cancel", status_code=202)
+    def cancel_generation(generation_id: str) -> dict:
+        with sess() as s:
+            try:
+                generations.cancel_generation(s, generation_id)
+            except generations.RequestError as e:
+                raise ApiError(e.status, e.code, e.message) from None
+            return generations.generation_json(s, _generation(s, generation_id))
+
+    @app.post("/generations/{generation_id}/retry", status_code=202)
+    def retry_generation(generation_id: str) -> dict:
+        with sess() as s:
+            try:
+                retried = generations.retry_generation(s, generation_id)
+            except generations.RequestError as e:
+                raise ApiError(e.status, e.code, e.message) from None
+            return {"generation_id": generation_id, "retried": retried,
+                    "generation": generations.generation_json(s, _generation(s, generation_id))}
 
     @app.get("/generations/{generation_id}/download-all")
     def download_all(generation_id: str) -> StreamingResponse:

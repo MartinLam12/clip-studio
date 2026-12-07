@@ -179,8 +179,11 @@ def _insert_retry(session: Session, job: Job, *, not_before: int = 0) -> int:
     return job_id
 
 
-def retry(session: Session, job_id: int) -> int:
-    """Manual retry of a failed or interrupted job: a new pending row."""
+def retry(session: Session, job_id: int, *, commit: bool = True) -> int:
+    """Manual retry of a failed or interrupted job: a new pending row.
+
+    With ``commit=False`` the caller's transaction commits (and rolls back).
+    """
     job = session.get(Job, job_id, populate_existing=True)
     if job is None:
         raise KeyError(job_id)
@@ -192,9 +195,11 @@ def retry(session: Session, job_id: int) -> int:
             render = session.exec(select(Render).where(Render.job_id == job.id)).first()
             if render is not None:
                 _set_clip_after_render(session, render.clip_id, render.spec_revision, "retrying")
-        session.commit()
+        if commit:
+            session.commit()
     except BaseException:
-        session.rollback()
+        if commit:
+            session.rollback()
         raise
     return new_job_id
 

@@ -272,8 +272,27 @@ select:focus {
   align-items: center;
 }
 
-.summary .download-all {
+.summary .gen-actions {
   margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.summary .gen-actions .btn {
+  padding: 8px 14px;
+  font-size: 14px;
+}
+
+.btn.danger {
+  background: transparent;
+  border: 1px solid var(--bad);
+  color: #f4a7a2;
+}
+
+.btn.danger:disabled {
+  border-color: var(--border);
+  color: var(--muted);
 }
 
 .summary .source {

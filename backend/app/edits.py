@@ -33,7 +33,7 @@ from app.schemas import ClipSpec
 
 SOURCE_KINDS = ("source", "section")
 HALF_FRAME_MS = 17  # same slack as the packager's coverage check (pipeline.HALF_FRAME_MS)
-RETRYABLE_STAGES = ("render", "export")
+RETRYABLE_STAGES = ("package", "render", "export")
 
 
 class EditError(Exception):
@@ -287,6 +287,9 @@ def retry_job(session: Session, job_id: int) -> int:
         raise EditError(404, "not_found", f"no job {job_id!r}")
     if job.stage not in RETRYABLE_STAGES:
         raise EditError(409, "retry_unsupported", f"{job.stage} jobs are retried with their generation")
+    gen = session.get(Generation, job.generation_id) if job.generation_id else None
+    if gen is not None and gen.cancel_requested:
+        raise EditError(409, "wrong_state", f"generation {gen.id} was cancelled; its jobs are not retried")
     render = jobs.render_for_job(session, job.id) if job.stage == "render" else None
     if job.stage == "render" and render is None:
         raise EditError(409, "wrong_state", f"render job {job_id} has no render row")
@@ -305,6 +308,14 @@ def retry_job(session: Session, job_id: int) -> int:
             if job.status not in ("failed", "interrupted", "cancelled"):
                 raise jobs.JobStateError(f"job {job_id} is {job.status}; nothing to retry")
             new_id = jobs.requeue_export(session, job)
+            session.commit()
+        elif job.stage == "package":
+            # Per-clip regenerate of a clip that never got a spec.
+            new_id = generations.requeue_package(session, job)
+            session.flush()
+            gen = session.get(Generation, job.generation_id) if job.generation_id else None
+            if gen is not None:
+                generations.reopen(session, gen)
             session.commit()
         else:
             new_id = jobs.retry(session, job_id)

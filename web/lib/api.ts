@@ -51,6 +51,8 @@ export type ClipItem = {
   error: { stage: string; code: string | null; message: string | null } | null;
   render: { id: string; spec_revision: number; url: string } | null;
   export: { id: string; status: string; url: string | null } | null;
+  /** This clip's failed package, render or export job: per-clip regenerate retries it. */
+  retry: { job_id: number; stage: string } | null;
 };
 
 export type PresetId = "stacked-facecam" | "talking-head" | "safe-fit-blur";
@@ -180,6 +182,19 @@ export function getGeneration(id: string) {
 
 export function getClips(id: string) {
   return call<{ generation_id: string; clips: ClipItem[] }>(`/generations/${encodeURIComponent(id)}/clips`);
+}
+
+/** Stop new jobs and the running one; ready clips stay. 409 `wrong_state` once it has ended. */
+export function cancelGeneration(id: string) {
+  return call<Generation>(`/generations/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+}
+
+/** Retry failed or interrupted items only. 409 `nothing_to_retry`, or `wrong_state` when cancelled. */
+export function retryGeneration(id: string) {
+  return call<{ generation_id: string; retried: { job_id: number; stage: string; clip_id: string | null }[]; generation: Generation }>(
+    `/generations/${encodeURIComponent(id)}/retry`,
+    { method: "POST" },
+  );
 }
 
 export function listProfiles() {
