@@ -1370,3 +1370,36 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
   - Stopping new jobs also cancels a ready clip's export if it has not started. In T43 clip A ends ready but never reaches outbox/. Per-clip retry is refused in a cancelled generation (W5-R1), so the only way to get A's video is a download. This follows "stop new jobs", but you may want ready clips' exports to finish.
   - After ffmpeg exits, output validation (ffprobe plus a decode check) does not watch the cancel event. A cancel in that window is honoured at the pre-publish check instead.
   - In production the heartbeat is every 10 s, so a cancel can take up to about 15 s to stop ffmpeg (10 s heartbeat plus 5 s TERM grace).
+
+## 2026-12-07 W6-D1
+- **Changed.**
+  - `worker._run_stage` maps any `OSError` with ENOSPC/EDQUOT from a stage to `JobError("disk_full", ...)`. It is not transient, so it is never retried automatically. The message says the disk is full, which stage failed, the failing write (path), that nothing was published, and to free space and retry.
+  - `proc.says_disk_full(stderr)` recognises "No space left on device" and "Disk quota exceeded". The renderer raises `RenderDiskFull` on it, which the render stage maps to `disk_full`. yt-dlp (`_ytdlp_error`, which now checks this before the transient markers), the section download (previously always transient) and `extract_audio` give `disk_full`.
+  - The render stage now checks free space before rendering (docs/SPEC.md "Disk": before ingest or render). The estimate is two copies of the clip at the worst-case 8 Mbps (render plus export copy), plus 16 MB, plus the 5 GB reserve. A shortfall gives `disk_space` before ffmpeg starts. `RenderStage(disk_reserve_bytes=...)` mirrors the ingest stage.
+  - Disk-full while cutting ASR windows, or installing the caption font, now fails the job with `disk_full`. Before, the first was cached as an `asr_failed` captionless window and the second showed as `font_missing`.
+- **Tests.**
+  - `tests/integration/test_disk_full.py` (T44, real ffmpeg, renderer and exporter, through the API and worker). Five cases:
+    - ffmpeg ENOSPC mid-render
+    - ENOSPC writing the render manifest before publish
+    - ENOSPC half way through the export copy
+    - ENOSPC on a rerender, which keeps the prior ready render, its asset bytes and its outbox export
+    - the pre-render space check fails before ffmpeg runs
+  - Each case checks:
+    - the code and a clear message
+    - exactly one job attempt
+    - no `*.partial*` files and no `tmp/{job_id}`
+    - nothing published under `clips/` or `outbox/`
+    - no ready render or export row
+    - the error shows in `GET /generations/{id}`
+    - a manual `POST /jobs/{id}/retry` succeeds once space is back
+  - `tests/unit/test_disk_full_codes.py` (11 tests) covers the classifiers, yt-dlp, `extract_audio`, `cut_window`, the windows transcriber and the section download.
+- **Checks.** Backend: 1013 passed. Before the fix, the T44 cases failed with `render_failed` and `internal`. No change to the render output (error paths and a pre-check only) and no UI change, so no verify-render run and no screenshots.
+- **Review** (subagent). Fixed:
+  - The section download's disk-full was auto-retried.
+  - Disk-full in ASR window cuts became a cached warning.
+  - The font install gave the wrong code.
+  - Two message assertions always passed; they now check the failing path.
+  - There was no rerender case; one was added.
+- **Uncertain / not done.**
+  - SQLite itself hitting "database or disk is full" at commit is an `OperationalError`, not an `OSError`. The job ends `internal`, or stays `running` if `jobs.fail` cannot commit either. A folder already renamed into place then has no ready row, so it is never served, and the next worker start removes it (`_remove_unrecorded_renders`/`_exports`). It is not removed immediately and not labelled `disk_full`. Needs a decision on how hard to try when the DB cannot write.
+  - `proc.run` captures stderr in a temp file in `$TMPDIR`, usually the same volume. On a truly full disk the stderr text may be lost, and ffmpeg's failure would then read `render_failed` with little text. Writes from Python are unaffected, and the pre-render check normally catches low space first.
