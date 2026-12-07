@@ -15,8 +15,9 @@
 ``package`` (one job per clip, pipeline steps 6-8)
     Finds a fetched video asset that covers the interval, or fetches a
     section padded by 5 s through a :class:`VideoFetcher` (default: yt-dlp
-    ``--download-sections``). Decides the layout from the generation's
-    profile, builds ClipSpec revision 1 (:mod:`app.packager`) and commits
+    ``--download-sections``). Trims up to 1 s of silence per edge
+    (:mod:`app.edgetrim`; the decision is stored as ``layout_json.edge_trim``),
+    decides the layout from the generation's profile, builds ClipSpec revision 1 (:mod:`app.packager`) and commits
     the section asset, the spec, the render job and the clip's warnings
     together with the job's success. A failure fails only this clip.
 """
@@ -36,7 +37,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
-from app import facecheck, generations, jobs, media, proc
+from app import edgetrim, facecheck, generations, jobs, media, proc
 from app.facecheck import FaceDetector
 from app.analysis.asr import AsrBackend, AsrError, WhisperCppAsr, drop_window_tail
 from app.analysis.select import ASR_PAD_MS, MIN_LEN_MS, merge_windows  # noqa: F401  (shared with auto mode)
@@ -605,14 +606,18 @@ class PackageStage:
         source = PinnedSource(vod_id=vod_id, asset_id=video.asset_id, sha256=video.sha256, offset_ms=video.offset_ms,
                               duration_ms=video.meta["duration_ms"], width=video.meta["width"],
                               height=video.meta["height"])
+        video_path = publish[0] if publish is not None else resolve_data_path(ctx.data_dir, video.relative_path)
+        transcript = merge_transcripts([load_transcript(ctx.data_dir, a) for a in words_assets])
+        trim = edgetrim.trim_clip(video_path, start_ms=start_ms, end_ms=end_ms, offset_ms=source.offset_ms,
+                                  words=transcript.words,
+                                  transcribed=[(w.start_ms, w.end_ms) for w in transcript.windows], work=ctx.tmp_dir / "edges", cancel=ctx.cancel)
+        clip_start, clip_end = trim.start_ms, trim.end_ms
         face_check = None
         if profile is None:
-            video_path = publish[0] if publish is not None else resolve_data_path(ctx.data_dir, video.relative_path)
-            face_check = self._face_check(ctx, video_path, source, start_ms, end_ms)
+            face_check = self._face_check(ctx, video_path, source, clip_start, clip_end)
         decision = decide_layout(profile, source.width, source.height, face_check=face_check)
-        transcript = merge_transcripts([load_transcript(ctx.data_dir, a) for a in words_assets])
         try:
-            packaged = package(clip_id=clip_id, source=source, start_ms=start_ms, end_ms=end_ms, decision=decision,
+            packaged = package(clip_id=clip_id, source=source, start_ms=clip_start, end_ms=clip_end, decision=decision,
                                transcript=transcript, font=font, hook_text=item.get("hook_text"), credit=credit,
                                highlight_words=highlight_setting())
         except ValidationError as e:
@@ -640,7 +645,7 @@ class PackageStage:
                 s.flush()
             c = s.get(Clip, clip_id, populate_existing=True)
             c.warnings_json = json.dumps(warnings, sort_keys=True)
-            c.layout_json = json.dumps(decision.as_json(), sort_keys=True)
+            c.layout_json = json.dumps(decision.as_json() | {"edge_trim": trim.as_json()}, sort_keys=True)
             s.add(c)
             s.flush()
             jobs.add_spec_revision(s, clip_id, spec_data, commit=False)
