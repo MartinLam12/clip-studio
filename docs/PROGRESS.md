@@ -20,6 +20,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W3-S3) "Refine" says to move each edge to the *nearest* boundary and also to keep 20–60 s by default. The two can conflict: the nearest start boundary may leave a 19 s clip. Built so the 20–60 s default wins, then more edges on a boundary, then the smaller move. Edges with no boundary in reach may also move freely (up to ±15 s) just far enough to reach 20 s. Near the VOD edges a candidate is only 15–30 s long, so without this rule it would stay short. Proposal: state the priority, and say whether lengthening without a boundary is allowed.
 - (W3-F1) "Cache keys" says a weight change runs "ASR only for new windows". Windows are merged (±60 s around each candidate), and the cache key is the merged window. So a new candidate whose window overlaps a cached one changes the merged window, and that whole stretch is transcribed again. Proposal: say whether "new windows" means merged windows (as built) or new audio (which would need sub-window reuse or unmerged fixed-grid windows).
 - (W3-F1) The `candidates(vod_id, analysis_revision)` index suggests candidates are shared per VOD and revision. But weights and threshold are per generation, so each auto generation writes its own candidate rows (IDs derived from generation + moment). Unselected candidates get `rejection_reason = "not_selected"`. Proposal: say whether candidates are per generation, or bump `analysis_revision` when the analysis settings change.
+- (W4-X1) The outro rule with the task's phrase list does not demote clips 5 or 8 on VOD 2949545691: neither clip says any listed phrase (see the 2026-12-07 W4-X1 entry). Proposal, to decide by you, since it is fitted to one VOD: add "about to get off", "wrap this up", "very tired", "i'm exhausted" (and maybe "raiding"). With those added, a replay demotes 5 and 8 past the cap and keeps 1, 2, 4. You can try it now without a code change via `CLIPSTUDIO_SIGNOFF_PHRASES`. Also open: whether "transcript window" should mean the clip's own words (as built) or each candidate's own ±60 s window, and whether a demoted clip may fall past the cap of 12 (as built) or must always be kept.
 
 ## 2026-12-03 W1-X1
 
@@ -968,3 +969,24 @@ Your verdicts from watching the clips, logged 2026-12-07. W3-EVAL stays unticked
 My observations (not your verdicts):
 - **Overlap.** Clips 1, 2, 4 and 5 all fall in 2:52:12–2:53:32. #1 and #2 share 16.4 s, and their peaks are 15 s apart. The deduplication let near-duplicates through. Worth a look before the held-out run.
 - **The planned W4-X1 rule would remove three of your keepers.** "No candidates starting in the final 5 min" means nothing after 2:50:52.5. On this VOD that drops #1, #2 and #4 (interesting), #5 (outro) and #12, and it keeps #8 (outro, 21 min before the end). The outro window may need to be shorter than 5 min, or found from the stream's content rather than a fixed time.
+
+## 2026-12-07 W4-X1
+
+Outro penalty by content (`app/analysis/select.py`).
+
+- **The rule.** `select()` refines every candidate, then counts sign-off phrases in the words that start inside the refined clip. Matching ignores case and punctuation, needs whole words and counts every occurrence. Tokens joined by ASR are glued back together within each window. A clip with 2 or more ranks below every clip without them. Rank order is kept within each group. The second dedup and the cap of 12 then run in that order, so a demoted clip can fall past the cap; it is not dropped by the rule itself.
+- **Settings.** The phrase list comes from `CLIPSTUDIO_SIGNOFF_PHRASES` (comma-separated; empty turns the rule off; unset uses the task's list). The list and the threshold are stored in `selection.analysis.settings`. Each selected clip's JSON gains `signoffs`.
+- **Docs.** SPEC "Moment scoring > Select" records the rule and that it was tuned on one VOD. README lists the env var.
+- **Tests.** `tests/unit/test_outro.py`, 26 cases: phrase counting, env setting, demotion, one phrase is not enough, order within the outro group, only words inside the clip, the cap, an outro no longer blocking a clean near-duplicate, joined tokens, exclusions with a small cap, rule off. Also an updated JSON-shape test and an analysis-summary check in `test_auto_pipeline.py`. 785 backend tests pass.
+- **Re-run on VOD 2949545691** from the cached signals asset and the 10 cached words assets of `gen_02e7f3b8f659288a` (`tmp/w4x1/explore.py`, read-only on the DB, nothing written). **The expected result was not reached.** The ranking is unchanged: clips 1–12 keep ranks 1–12.
+  - Sign-off counts: #1 = 1 and #2 = 1 (both "see you guys"); every other clip = 0. Clips 1, 2 and 4 stay, as wanted.
+  - Clips 5 and 8 contain none of the listed phrases. #5 says "i'm about to get off it's late i'm exhausted … i will be live tomorrow". #8 says "Might wrap this up, bro. Very, very tired."
+  - Other readings of "transcript window" fail too. Each candidate's own ±60 s gives #4 and #5 one hit each ("see you guys" from the neighbouring clip). The merged ASR window spans 2:51:12–2:55:52 and would treat 1, 2, 4, 5 and 12 alike.
+  - With four extra phrases ("about to get off", "wrap this up", "very tired", "i'm exhausted"), #5 and #8 drop past the cap. Two new clips take ranks 11–12, and 1, 2, 4 stay. This is fitted to one VOD, so it is a proposal under Spec proposals, not the default.
+- **Review** (subagent). Fixed: tokens were joined across window edges; README entry added; tests added for joined tokens, a phrase cut by the clip edge, exclusions and a smaller cap. Kept as built, each recorded in Spec proposals or here:
+  - The clip's own words are read as the "transcript window".
+  - A demoted clip may fall past the cap.
+  - "raid" does not match "raiding" (whole words only; add "raiding" to the list if wanted).
+  - Phrases match across sentence punctuation ("thank you. Guys, look" counts), as the SPEC text says.
+  - A demoted clip that falls out has the generic `not_selected` reason.
+  - The list comes from the worker environment, not from the generation settings, but each run records the list it used.
