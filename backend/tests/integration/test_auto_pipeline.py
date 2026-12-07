@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app import db, generations, jobs, proc
+from app.analysis import select as sl
 from app.analyze_stage import AnalyzeStage
 from app.jobs import NewJob, Outcome
 from app.main import create_app
@@ -154,7 +155,11 @@ def test_auto_pipeline_shape(completed):
         assert len(s.exec(select(Asset).where(Asset.kind == "signals")).all()) == 1
         item = sel["clips"][0]
         assert {"rank", "clip_id", "candidate_id", "start_ms", "end_ms", "peak_ms", "score",
-                "start_kind", "end_kind", "candidate_start_ms", "candidate_end_ms"} <= item.keys()
+                "start_kind", "end_kind", "candidate_start_ms", "candidate_end_ms", "signoffs"} <= item.keys()
+        # W4-X1: the outro rule's phrase list is recorded with the run.
+        settings = sel["analysis"]["settings"]
+        assert settings["signoff_phrases"] == list(sl.signoff_phrases_setting())
+        assert settings["outro_min_signoffs"] == sl.OUTRO_MIN_SIGNOFFS
 
 
 # --- T31 ------------------------------------------------------------------

@@ -205,7 +205,7 @@ v1 finds moments from audio loudness and chat activity only; speech and visual s
 | Deduplicate | Greedy: drop any interval with temporal IoU ≥ 0.5 against a higher-ranked one. Keep up to 20. Zero is valid. |
 | Transcribe | ASR on ±60 s around each candidate (overlapping windows merged). |
 | Refine | Move each edge to the nearest sentence or activity boundary within ±15 s, inside the transcribed window. Length 20–60 s by default, 10–90 s allowed. Rerun deduplication. |
-| Select | Up to 12 by stable rank. Exclude raid, BRB or no-content stretches when detectable. Never fill the quota with weak moments. |
+| Select | Up to 12 by stable rank. Exclude raid, BRB or no-content stretches when detectable. Outro penalty: a clip whose own transcript (words starting inside its refined interval) holds 2 or more sign-off phrases ranks below every clip without them, rank order kept within each group; it is not deleted, but may fall past the cap. Phrases are matched as whole words, ignoring case and punctuation; every occurrence counts. Default list, configurable with `CLIPSTUDIO_SIGNOFF_PHRASES` (comma-separated; set but empty turns the rule off): "thank you guys", "thanks for watching", "goodnight", "good night", "see you tomorrow", "see you guys", "ending the stream", "end the stream", "love you guys", "peace out", "raid". Tuned on one VOD (2949545691) only. The second deduplication runs in this order. Never fill the quota with weak moments. |
 
 ### Fusion fix
 

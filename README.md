@@ -19,6 +19,7 @@ ASR is whisper.cpp `large-v3-turbo` on Metal (pywhispercpp; Apple Silicon). The 
 
 - `CLIPSTUDIO_ASR_DTW=0` turns off DTW word timestamps (on by default; changing it re-transcribes, since it is part of the ASR cache key).
 - `CLIPSTUDIO_CAPTION_HIGHLIGHT=0` turns off the spoken-word highlight in captions of newly packaged clips (on by default, see docs/SPEC.md Decisions, ASR).
+- `CLIPSTUDIO_SIGNOFF_PHRASES` replaces the auto-mode outro phrase list (comma-separated; empty turns the outro penalty off; see docs/SPEC.md "Moment scoring > Select"). The list a run used is stored in the generation's `selection.analysis.settings`.
 SQLite must be 3.35 or later (the job claim uses `UPDATE … RETURNING`). The data folder defaults to `data/` at the repo root (or `$CLIPSTUDIO_DATA`).
 
 Migrations live in `backend/migrations/`; the worker applies them on start (`app.db.migrate`).

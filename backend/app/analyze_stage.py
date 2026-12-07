@@ -125,10 +125,13 @@ class AnalyzeStage:
                                      audio_sha=audio_sha, windows=windows, duration_ms=duration_ms)
             new_assets += res.new_assets
             words_ids, transcript = res.asset_ids, res.transcript
-        picked = selection.select(candidates, transcript, duration_ms) if transcript is not None else []
+        signoffs = selection.signoff_phrases_setting()
+        picked = (selection.select(candidates, transcript, duration_ms, signoff_phrases=signoffs)
+                  if transcript is not None else [])
 
         summary = {
-            "settings": {"weights": weights, "chat_lag_ms": chat_lag_ms, "threshold": threshold},
+            "settings": {"weights": weights, "chat_lag_ms": chat_lag_ms, "threshold": threshold,
+                         "signoff_phrases": list(signoffs), "outro_min_signoffs": selection.OUTRO_MIN_SIGNOFFS},
             "signals_asset_id": signals_asset_id,
             "audio": {"active": signals.audio.active, "reason": signals.audio.reason},
             "chat": {"available": signals.chat.available, "active": signals.chat.active,

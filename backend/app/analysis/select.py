@@ -24,21 +24,28 @@ Pure and deterministic. Steps, on the canonical VOD timeline in integer ms:
    No valid pair (VOD under 10 s) drops the candidate.
 4. **Select** (:func:`select`). Drop clips that overlap an exclusion
    stretch (raid, BRB, no content; nothing detects these yet, so the list
-   is empty by default), deduplicate again in stable rank order (IoU >= 0.5
-   against a kept clip), keep up to 12, rerank 1..n. Never padded.
+   is empty by default). **Outro penalty** (W4-X1): a clip whose own words
+   (those starting inside its refined interval) hold
+   :data:`OUTRO_MIN_SIGNOFFS` or more sign-off phrases moves below every
+   clip without them, keeping rank order within each group; it is not
+   deleted. Then deduplicate again in that order (IoU >= 0.5 against a kept
+   clip), keep up to 12, rerank 1..n. Never padded.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 from app.analysis.score import DEDUP_IOU, Candidate, iou
 from app.caption_words import Transcript, VodWord
 
-__all__ = ["ASR_PAD_MS", "Boundary", "Selected", "asr_windows", "boundaries", "iou", "merge_windows",
-           "refine", "select", "transcribe_candidates"]
+__all__ = ["ASR_PAD_MS", "DEFAULT_SIGNOFF_PHRASES", "OUTRO_MIN_SIGNOFFS", "SIGNOFF_ENV", "Boundary", "Selected",
+           "asr_windows", "boundaries", "count_signoffs", "iou", "merge_windows", "refine", "select",
+           "signoff_phrases_setting", "transcribe_candidates"]
 
 ASR_PAD_MS = 60_000
 SNAP_MS = 15_000
@@ -52,6 +59,39 @@ LEAD_MS = 150
 TAIL_MS = 300
 _SENTENCE_END = (".", "!", "?", "…")
 _CLOSERS = "\"')]}»”’"
+
+# W4-X1 outro penalty. Tuned on one VOD (2949545691); see docs/SPEC.md "Moment scoring > Select".
+DEFAULT_SIGNOFF_PHRASES: tuple[str, ...] = (
+    "thank you guys", "thanks for watching", "goodnight", "good night", "see you tomorrow", "see you guys",
+    "ending the stream", "end the stream", "love you guys", "peace out", "raid")
+OUTRO_MIN_SIGNOFFS = 2
+SIGNOFF_ENV = "CLIPSTUDIO_SIGNOFF_PHRASES"  # comma-separated; set but empty turns the rule off
+_NON_WORD = re.compile(r"[^\w']+|(?<!\w)'|'(?!\w)")  # an apostrophe counts only inside a word ("y'all")
+
+
+def _normalise(text: str) -> str:
+    """Lower case, curly apostrophes made straight, every run of other non-word characters one space."""
+    return " ".join(_NON_WORD.sub(" ", text.lower().replace("’", "'")).split())
+
+
+def count_signoffs(text: str, phrases: Iterable[str] = DEFAULT_SIGNOFF_PHRASES) -> int:
+    """Occurrences of the phrases in ``text``, whole words only, case and punctuation ignored."""
+    padded = f" {_normalise(text)} "
+    total = 0
+    for p in phrases:
+        n = _normalise(p)
+        if n:
+            total += len(re.findall(rf"(?<= ){re.escape(n)}(?= )", padded))
+    return total
+
+
+def signoff_phrases_setting(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The sign-off phrase list: :data:`DEFAULT_SIGNOFF_PHRASES` unless ``CLIPSTUDIO_SIGNOFF_PHRASES`` is set."""
+    env = os.environ if environ is None else environ
+    raw = env.get(SIGNOFF_ENV)
+    if raw is None:
+        return DEFAULT_SIGNOFF_PHRASES
+    return tuple(n for n in (_normalise(p) for p in raw.split(",")) if n)
 
 
 # ------------------------------------------------------------- ASR windows
@@ -159,12 +199,14 @@ class Selected:
     end_kind: str
     candidate_start_ms: int
     candidate_end_ms: int
+    signoffs: int = 0  # sign-off phrases in the clip's words (W4-X1); OUTRO_MIN_SIGNOFFS or more ranks it last
 
     def to_json(self) -> dict[str, Any]:
         return {"rank": self.rank, "candidate_id": self.candidate_id, "start_ms": self.start_ms,
                 "end_ms": self.end_ms, "peak_ms": self.peak_ms, "score": self.score,
                 "start_kind": self.start_kind, "end_kind": self.end_kind,
-                "candidate_start_ms": self.candidate_start_ms, "candidate_end_ms": self.candidate_end_ms}
+                "candidate_start_ms": self.candidate_start_ms, "candidate_end_ms": self.candidate_end_ms,
+                "signoffs": self.signoffs}
 
 
 def refine(c: Candidate, transcript: Transcript, window: tuple[int, int], duration_ms: int,
@@ -230,24 +272,40 @@ def _window_for(c: Candidate, planned: Sequence[tuple[int, int]],
     return plan
 
 
+def _clip_text(words: Sequence[tuple[str, int, int]], start_ms: int, end_ms: int) -> str:
+    """The clip's words (those starting inside it), from :func:`_join` output."""
+    return " ".join(text for text, s, _ in words if start_ms <= s < end_ms)
+
+
 def select(candidates: Iterable[Candidate], transcript: Transcript, duration_ms: int, *,
-           exclusions: Sequence[tuple[int, int]] = (), max_selected: int = MAX_SELECTED) -> list[Selected]:
-    """Refine every candidate, drop excluded ones, deduplicate again, keep up to ``max_selected``."""
+           exclusions: Sequence[tuple[int, int]] = (), max_selected: int = MAX_SELECTED,
+           signoff_phrases: Iterable[str] = DEFAULT_SIGNOFF_PHRASES) -> list[Selected]:
+    """Refine every candidate, drop excluded ones, rank outros last, deduplicate again, keep up to ``max_selected``."""
     if isinstance(max_selected, bool) or not isinstance(max_selected, int) or not 0 <= max_selected <= MAX_SELECTED:
         raise ValueError(f"max_selected must be 0-{MAX_SELECTED}")
+    phrases = tuple(signoff_phrases)
     cands = sorted(candidates, key=lambda c: (c.rank, -c.score, c.peak_ms, c.start_ms, c.end_ms))
     windows = asr_windows(cands, duration_ms)
     bounds = boundaries(transcript)
-    kept: list[Selected] = []
+    joined = [w for win in transcript.windows  # joined per window, as boundaries() does
+              for w in _join([x for x in transcript.words if win.start_ms <= x.start_ms < win.end_ms])
+              ] if phrases else []
+    refined: list[Selected] = []
     for c in cands:
-        if len(kept) >= max_selected:
-            break
         win = _window_for(c, windows, transcript)
         if win is None:
             continue
         r = refine(c, transcript, win, duration_ms, bounds)
         if r is None or _excluded(r.start_ms, r.end_ms, exclusions):
             continue
+        n = count_signoffs(_clip_text(joined, r.start_ms, r.end_ms), phrases) if phrases else 0
+        refined.append(replace(r, signoffs=n))
+    # Stable: rank order kept within the clips without, and within those with, enough sign-offs.
+    refined.sort(key=lambda r: r.signoffs >= OUTRO_MIN_SIGNOFFS)
+    kept: list[Selected] = []
+    for r in refined:
+        if len(kept) >= max_selected:
+            break
         if all(iou((r.start_ms, r.end_ms), (k.start_ms, k.end_ms)) < DEDUP_IOU for k in kept):
             kept.append(r)
     return [replace(r, rank=i) for i, r in enumerate(kept, 1)]

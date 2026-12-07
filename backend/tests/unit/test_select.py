@@ -311,4 +311,4 @@ def test_select_json_shape():
     j = out[0].to_json()
     assert j == {"rank": 1, "candidate_id": "cand_600000", "start_ms": 585 * S, "end_ms": 615 * S,
                  "peak_ms": 600 * S, "score": 2.0, "start_kind": "none", "end_kind": "none",
-                 "candidate_start_ms": 585 * S, "candidate_end_ms": 615 * S}
+                 "candidate_start_ms": 585 * S, "candidate_end_ms": 615 * S, "signoffs": 0}
