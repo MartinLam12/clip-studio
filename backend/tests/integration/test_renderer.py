@@ -130,8 +130,9 @@ def test_silent_source_gets_an_aac_track(fixtures, tmp_path):
 
 @pytest.mark.parametrize("segment", [(0, 1_000), (0, 2_000), (500, 2_900)])
 def test_short_all_silent_audio_is_normalized_to_silence(fixtures, tmp_path, segment):
-    # The flash fixture's audio is digital silence before the first beep at 3 s;
-    # loudnorm turns short silence into NaN, which the AAC encoder refuses.
+    # The flash fixture's audio is digital silence before the first beep at 3 s.
+    # (The single-pass loudnorm used before W4-A1 turned short silence into NaN,
+    # which the AAC encoder refused; silence now gets no gain at all.)
     out, meta = fixtures
     spec = make_spec("talking-head", [segment], duration_ms=15_000)
     result = render(spec, out / meta["flash_beep"]["file"], tmp_path)

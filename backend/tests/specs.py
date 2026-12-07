@@ -87,3 +87,10 @@ def make_spec(
     if highlight is not None:
         data["captions"]["style"]["highlight_words"] = highlight
     return ClipSpec.model_validate(data)
+
+
+def with_source_gain(spec: ClipSpec, gain_db: float) -> ClipSpec:
+    """A copy of a (frozen) spec with ``audio.source_gain_db`` set, validated again."""
+    data = spec.model_dump(mode="json")
+    data["audio"]["source_gain_db"] = gain_db
+    return ClipSpec.model_validate(data)
