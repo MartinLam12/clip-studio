@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from sqlmodel import Session
 
-from app import export, generations, jobs, proc, renderer
+from app import export, generations, jobs, media, proc, renderer
 from app.files import fsync_dir as _fsync_dir
 from app.files import resolve_data_path as resolve_asset_path
 from app.files import sha256_file, write_synced  # noqa: F401  (re-exported for callers and tests)
@@ -23,12 +23,25 @@ from app.captions import ASS_FILENAME, needs_font
 from app.jobs import Outcome
 from app.models import Asset, Clip, ClipSpecRow, Job, Render, new_id, now_ms
 from app.schemas import ClipSpec
-from app.worker import JobContext, JobError
+from app.worker import JobContext, JobError, disk_full_error
 
 SOURCE_KINDS = ("source", "section")
+WORST_CASE_BPS = 8_000_000  # "Disk" table: finals at ~8 Mbps worst case
+RENDER_OVERHEAD_BYTES = 16 * 1024**2  # captions, manifests, command.json, font copy
+
+
+def render_bytes_needed(spec: ClipSpec) -> int:
+    """docs/SPEC.md "Disk": the final at worst ~8 Mbps, plus its export copy in tmp/ and outbox/."""
+    seconds = renderer.total_frames(spec.timeline()) / renderer.FPS
+    return 2 * int(seconds * WORST_CASE_BPS / 8) + RENDER_OVERHEAD_BYTES
 
 
 class RenderStage:
+    disk_reserve_bytes: int = media.DISK_RESERVE_BYTES  # also for subclasses that skip __init__
+
+    def __init__(self, *, disk_reserve_bytes: int = media.DISK_RESERVE_BYTES) -> None:
+        self.disk_reserve_bytes = disk_reserve_bytes
+
     def run(self, ctx: JobContext) -> Outcome:
         with ctx.session() as s:
             render = jobs.render_for_job(s, ctx.job.id)
@@ -48,10 +61,16 @@ class RenderStage:
 
         source_path = self._check_source(ctx.data_dir, spec, asset)
         font_path = self._check_font(ctx.data_dir, spec, font) if needs_font(spec) else None
+        try:  # before any write: estimated need plus the reserve, else a clear error
+            media.check_disk(ctx.data_dir, render_bytes_needed(spec), self.disk_reserve_bytes)
+        except media.MediaError as e:
+            raise JobError(e.code, e.message) from e
         work = ctx.tmp_dir / "render"
         try:
             result = renderer.render(spec, source_path, work, cancel=ctx.cancel, pgid_file=ctx.pgid_file,
                                      font_path=font_path)
+        except renderer.RenderDiskFull as e:
+            raise disk_full_error("render", str(e)) from e
         except renderer.RenderError as e:
             raise JobError("render_failed", str(e)) from e
 

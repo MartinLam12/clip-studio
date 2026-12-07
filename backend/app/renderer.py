@@ -96,6 +96,10 @@ class RenderError(RuntimeError):
     """The spec cannot be rendered from this source, or ffmpeg failed."""
 
 
+class RenderDiskFull(RenderError):
+    """ffmpeg could not write its output: no space left (ENOSPC/EDQUOT)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Loudness:
     """Outcome of the loudness measurement for one render.
@@ -479,6 +483,8 @@ def render(
         except proc.Timeout as e:
             raise RenderError(f"ffmpeg timed out after {timeout_s:.0f} s") from e
         if res.returncode != 0:
+            if proc.says_disk_full(res.stderr):
+                raise RenderDiskFull(f"ffmpeg ran out of space ({res.returncode}): {res.stderr.strip()[-500:]}")
             raise RenderError(f"ffmpeg failed ({res.returncode}): {res.stderr.strip()[-2000:]}")
         _validate_output(partial, spec, frames)
         with open(partial, "rb") as f:

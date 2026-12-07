@@ -261,6 +261,9 @@ _TRANSIENT_MARKERS = ("timed out", "timeout", "temporary failure", "connection r
 
 def _ytdlp_error(step: str, res: proc.Completed) -> MediaError:
     tail = res.stderr.strip()[-800:]
+    if proc.says_disk_full(tail):  # never retried by itself: it waits for you
+        return MediaError("disk_full", f"the disk is full: yt-dlp {step} could not write (exit "
+                                       f"{res.returncode}). Free some space, then retry. {tail}")
     transient = any(m in tail.lower() for m in _TRANSIENT_MARKERS)
     return MediaError("download_failed" if step == "download" else "source_unavailable",
                       f"yt-dlp {step} failed (exit {res.returncode}): {tail}", transient=transient)
@@ -397,6 +400,9 @@ def extract_audio(run: Runner, src: Path, dst: Path, *, timeout_s: float) -> Non
     res = run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", f"file:{src}", "-map", "0:a:0",
                "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", f"file:{dst}"],
               timeout_s=timeout_s)
+    if res.returncode != 0 and proc.says_disk_full(res.stderr):
+        raise MediaError("disk_full", "the disk is full: ffmpeg could not write the audio. Free some space, "
+                                      f"then retry. {res.stderr.strip()[-500:]}")
     if res.returncode != 0 or not dst.is_file():
         raise MediaError("audio_extract_failed", f"ffmpeg could not extract audio: {res.stderr.strip()[-500:]}")
 

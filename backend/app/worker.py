@@ -17,6 +17,7 @@ docs/SPEC.md "Jobs, storage and caching > Worker loop":
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import logging
 import os
@@ -56,6 +57,19 @@ class JobError(Exception):
         self.code = code
         self.message = message
         self.transient = transient
+
+
+DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
+
+
+def is_disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and exc.errno in DISK_FULL_ERRNOS
+
+
+def disk_full_error(stage: str, detail: str) -> JobError:
+    """docs/SPEC.md "Worker loop > Retries": disk-full is not retried; it waits for you."""
+    return JobError("disk_full", f"the disk is full: the {stage} stage could not write its output "
+                                 f"({detail}). Nothing was published. Free some space, then retry.")
 
 
 @dataclass
@@ -287,6 +301,10 @@ class Worker:
             return proc.Cancelled("cancelled before start")
         try:
             return stage.run(ctx)
+        except OSError as e:
+            if is_disk_full(e):  # any write in any stage; the tmp folder is removed after
+                return disk_full_error(ctx.job.stage, str(e))
+            return e
         except Exception as e:  # recorded on the job row; never crashes the loop
             return e
 

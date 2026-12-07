@@ -21,6 +21,13 @@ from pathlib import Path
 TERM_GRACE_S = 5.0
 POLL_S = 0.1
 STDERR_TAIL = 4000
+# What ffmpeg and other tools print when a write fails for lack of space (ENOSPC, EDQUOT).
+DISK_FULL_MARKERS = ("no space left on device", "disk quota exceeded")
+
+
+def says_disk_full(stderr: str) -> bool:
+    text = stderr.lower()
+    return any(m in text for m in DISK_FULL_MARKERS)
 
 
 class Cancelled(Exception):

@@ -48,7 +48,7 @@ from app.jobs import NewJob, Outcome
 from app.layout import decide_layout
 from app.models import Asset, Clip, Generation, Job, StreamerProfile, Vod, new_id
 from app.packager import PinnedFont, PinnedSource, highlight_setting, package
-from app.worker import JobContext, JobError
+from app.worker import JobContext, JobError, disk_full_error, is_disk_full
 
 SECTION_PAD_MS = 5_000
 WORDS_SCHEMA_VERSION = 2  # 2: one words asset per ASR window (was one per window set)
@@ -137,6 +137,9 @@ def cut_window(ctx: JobContext, audio_path: Path, start_ms: int, end_ms: int, ds
                    "-t", f"{(end_ms - start_ms) / 1000:.3f}", "-i", f"file:{audio_path}", "-map", "0:a:0",
                    "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", f"file:{dst}"],
                   timeout_s=WINDOW_CUT_TIMEOUT_S)
+    if res.returncode != 0 and proc.says_disk_full(res.stderr):
+        # Not an ASR failure: a full disk must stop the job, not cache a captionless window.
+        raise disk_full_error("transcribe", f"cutting the ASR window: {res.stderr.strip()[-300:]}")
     if res.returncode != 0 or not dst.is_file():
         raise AsrError(f"could not cut the ASR window: {res.stderr.strip()[-500:]}")
     try:
@@ -291,6 +294,8 @@ def transcribe_windows(ctx: JobContext, transcriber: Transcriber, *, vod_id: str
         except proc.Cancelled:
             raise
         except Exception as e:  # ASR failure is a warning, not a crash: clips render without captions
+            if is_disk_full(e) or (isinstance(e, JobError) and e.code == "disk_full"):
+                raise  # a full disk is not an ASR failure; it waits for you
             error = f"ASR failed: {type(e).__name__}: {e}"[:2_000]
             fresh = Transcript(windows=(), words=(), failed=tuple(
                 FailedWindow(start_ms=a, end_ms=b, error=error) for a, b in missing))
@@ -412,6 +417,8 @@ class YtDlpSections:
                    "--download-sections", f"*{start_ms // 1000}-{end_ms // 1000}",
                    "--no-simulate", "--print", "after_move:filepath",
                    "-o", str(out_dir / "section.%(ext)s")], timeout_s=300 + 4 * seconds)
+        if res.returncode != 0 and proc.says_disk_full(res.stderr):
+            raise media._ytdlp_error("section download", res)  # disk_full, not retried
         if res.returncode != 0:
             raise media.MediaError("download_failed", f"yt-dlp section download failed (exit {res.returncode}): "
                                                       f"{res.stderr.strip()[-800:]}", transient=True)
@@ -560,6 +567,8 @@ class PackageStage:
                 try:
                     font_asset = install_font(s, ctx.data_dir, self.font_path)
                 except (FontError, OSError) as e:
+                    if is_disk_full(e):
+                        raise disk_full_error("package", f"installing the caption font: {e}") from e
                     raise JobError("font_missing", f"no caption font installed and {self.font_path} failed: {e}") from e
             font = PinnedFont(font_asset.id, font_asset.sha256)
             credit = profile.credit if profile is not None else ""
