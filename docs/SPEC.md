@@ -176,6 +176,8 @@ The first time a streamer has no profile, the gallery shows a banner: “Set up 
 ### Captions
 
 - 1–3 words per line, upper case, 64 px, 4 px black outline, white text.
+- A line never spans a cut, a pause over 700 ms, or two sentences (it ends after a word ending in `.` `?` `!` `…`).
+- A line stays on screen at least 600 ms from its first word, held into the gap after it, but never past the next line's start or a cut.
 - Spoken-word highlight: the word being spoken turns yellow (`#FFE14D`), built as per-word ASS events; no animation beyond that in v1. **Off by default** (see Decisions, ASR): each line is then one white event from its first word's start to its last word's end. `CLIPSTUDIO_CAPTION_HIGHLIGHT=1` turns it back on for new specs; the choice is stored in the spec as `captions.style.highlight_words` (a spec without the field keeps the highlight on).
 - No speech means no captions. ASR failure shows a warning and renders without captions.
 

@@ -22,7 +22,10 @@ quote or bracket) ends its line. Each word
 gets its own event showing the whole line with that word in the highlight
 colour, on exactly the output frames whose time lies in its interval (T17).
 Through a short pause inside a line the line stays on screen with no word
-lit. A word shorter than a frame gets one frame. Event times sit between
+lit. A word shorter than a frame gets one frame. A line stays on screen at
+least ``MIN_LINE_MS`` from its first word, held (no word lit) into the gap
+after its last word, but never past the next line's start or the cut that
+ends its segment. Event times sit between
 frames (see :func:`frame_cs`). With ``highlight_words`` off, each line is one
 event in the base colour, from its first word's start to its last word's end.
 
@@ -41,6 +44,7 @@ from app.timeline import FPS
 
 ASS_FILENAME = "captions.ass"
 CAPTION_GAP_MS = 700
+MIN_LINE_MS = 600
 SIDE_MARGIN_PX = 60
 HOOK_BOX_PAD_PX = 14
 HOOK_BOX_ALPHA = 0x40  # ASS alpha: 0 opaque, 255 transparent
@@ -169,12 +173,20 @@ def caption_events(spec: ClipSpec) -> list[Event]:
     hl, base = _override_colour(style.highlight_color), _override_colour(style.color)
     x = round(style.anchor_x * spec.output.width)
     y = round(style.anchor_y * spec.output.height)
+    timeline = spec.timeline()
+    min_frames = -(-MIN_LINE_MS * FPS // 1000)
     events = []
     pos = f"{{\\pos({x},{y})}}"
-    for group in group_words(word_frames(spec), style.max_words):
+    groups = group_words(word_frames(spec), style.max_words)
+    for gi, group in enumerate(groups):
+        line = pos + " ".join(o.text for o in group)
+        last_end = max(w.end for w in group)
+        limit = timeline[group[0].segment_index].end_frame
+        if gi + 1 < len(groups):
+            limit = min(limit, groups[gi + 1][0].first)
+        hold_end = max(last_end, min(group[0].first + min_frames, limit))
         if not style.highlight_words:
-            events.append(Event(group[0].first, max(w.end for w in group), "Caption",
-                                pos + " ".join(o.text for o in group)))
+            events.append(Event(group[0].first, hold_end, "Caption", line))
             continue
         for k, w in enumerate(group):
             nxt = group[k + 1].first if k + 1 < len(group) else None
@@ -185,7 +197,9 @@ def caption_events(spec: ClipSpec) -> list[Event]:
                 events.append(Event(w.first, end, "Caption", pos + " ".join(parts)))
             if nxt is not None and nxt > max(end, w.first):
                 # A short pause inside the line: the line stays, no word is lit.
-                events.append(Event(max(end, w.first), nxt, "Caption", pos + " ".join(o.text for o in group)))
+                events.append(Event(max(end, w.first), nxt, "Caption", line))
+        if hold_end > last_end:  # held to the minimum length, no word lit
+            events.append(Event(last_end, hold_end, "Caption", line))
     return events
 
 

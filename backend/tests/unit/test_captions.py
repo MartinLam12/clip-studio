@@ -153,10 +153,12 @@ def test_words_upper_cased_grouped_and_one_highlighted_per_event():
 def test_word_events_land_on_frame_boundaries():
     # 120-600 ms: first frame with t >= 120 ms is 4 (133.3 ms); last frame with t < 600 is 17.
     # Event times sit between frames: 3-4 (100-133 ms) and 17-18 (567-600 ms).
+    # The line is then held unlit to 600 ms after its start: frame 4 + 18 = 22 (between 21 and 22: 0.71).
     spec = make_spec("talking-head", [(0, 5_000)], words=[word("a", 120, 600)])
-    [(start, end, _, _)] = dialogues(compile_ass(spec, FONT))
+    [(start, end, _, lit), (h_start, h_end, _, held)] = dialogues(compile_ass(spec, FONT))
     assert (start, end) == ("0:00:00.11", "0:00:00.58")
-    assert (frame_cs(4), frame_cs(18)) == (11, 58)
+    assert (h_start, h_end) == ("0:00:00.58", "0:00:00.71") and "\\1c" in lit and "\\1c" not in held
+    assert (frame_cs(4), frame_cs(18), frame_cs(22)) == (11, 58, 71)
     [w] = captions.word_frames(spec)
     assert (w.first, w.end) == (4, 18)
 
@@ -189,13 +191,16 @@ def test_caption_offsets_rebased_per_segment_and_groups_never_span_a_cut():
     # Segment 1: 2.0 s (60 frames); segment 2 starts at output frame 60.
     spec = make_spec("talking-head", [(0, 2_000), (5_000, 8_000)],
                      words=[word("one", 1_500, 1_900, "seg_00"), word("two", 0, 400, "seg_01")])
+    # ONE (frames 45-57) is held only to the cut at frame 60, not its full 600 ms; TWO is held to 60 + 18.
     events = dialogues(compile_ass(spec, FONT))
-    assert [override_blocks(t)[1] for *_, t in events] == ["ONE", "TWO"]
-    assert [(s, e) for s, e, *_ in events] == [("0:00:01.48", "0:00:01.88"), ("0:00:01.98", "0:00:02.38")]
+    assert [override_blocks(t)[1] for *_, t in events] == ["ONE", "ONE", "TWO", "TWO"]
+    assert [(s, e) for s, e, *_ in events] == [("0:00:01.48", "0:00:01.88"), ("0:00:01.88", "0:00:01.98"),
+                                               ("0:00:01.98", "0:00:02.38"), ("0:00:02.38", "0:00:02.58")]
 
 
 def test_a_pause_starts_a_new_line():
-    spec = make_spec("talking-head", [(0, 5_000)], words=[word("a", 0, 300), word("b", 1_200, 1_500)])
+    spec = make_spec("talking-head", [(0, 5_000)], words=[word("a", 0, 300), word("b", 1_200, 1_500)],
+                     highlight=False)
     assert [override_blocks(t)[1] for *_, t in dialogues(compile_ass(spec, FONT))] == ["A", "B"]
 
 
@@ -225,6 +230,41 @@ def test_ends_sentence(text, ends):
     assert captions.ends_sentence(text) is ends
 
 
+def frames_of(spec) -> list[tuple[int, int, str]]:
+    return [(e.start_frame, e.end_frame, override_blocks(e.text)[1]) for e in captions.caption_events(spec)]
+
+
+@pytest.mark.parametrize("highlight", [True, False])
+def test_short_line_is_held_600ms_into_the_gap(highlight):
+    # "HI" is frames 3-6 (100-200 ms); held to 3 + 18 = 21. "THERE" starts at 1 s (frame 30).
+    spec = make_spec("talking-head", [(0, 5_000)], words=[word("hi.", 100, 200), word("there", 1_000, 1_100)],
+                     highlight=highlight)
+    lines = [(a, b, t) for a, b, t in frames_of(spec)]
+    assert min(a for a, _, t in lines if t == "HI.") == 3 and max(b for _, b, t in lines if t == "HI.") == 21
+    assert min(a for a, _, t in lines if t == "THERE") == 30 and max(b for _, b, t in lines if t == "THERE") == 48
+
+
+@pytest.mark.parametrize("highlight", [True, False])
+def test_hold_never_overlaps_the_next_line(highlight):
+    # "OK." ends at frame 6; the next line starts at frame 12 (400 ms), before the 600 ms mark (frame 21).
+    spec = make_spec("talking-head", [(0, 5_000)], words=[word("ok.", 100, 200), word("go", 400, 900)],
+                     highlight=highlight)
+    lines = frames_of(spec)
+    assert max(b for _, b, t in lines if t == "OK.") == 12
+    starts = sorted(a for a, _, _ in lines)
+    assert all(b <= a2 for (a, b, _), a2 in zip(sorted(lines), starts[1:]))  # no two events overlap
+
+
+def test_long_line_is_not_extended():
+    spec = make_spec("talking-head", [(0, 5_000)], words=[word("a", 0, 400), word("b", 400, 900)], highlight=False)
+    assert frames_of(spec) == [(0, 27, "A B")]
+
+
+def test_hold_stops_at_the_clip_end():
+    spec = make_spec("talking-head", [(0, 1_000)], words=[word("end", 800, 900)], highlight=False)
+    assert frames_of(spec) == [(24, 30, "END")]
+
+
 def test_highlight_off_one_unlit_event_per_line():
     # Lines: "WAIT WHAT WAS" (0.1-1.3 s), then "THAT NO" after a pause (2.5-3.3 s), with a short gap inside.
     words = [word("wait", 100, 500), word("what", 500, 900), word("was", 1_000, 1_300),
@@ -251,7 +291,7 @@ def test_words_shorter_than_a_frame_stay_in_their_line():
                      words=[word("so", 0, 34), word("i", 34, 60), word("won", 60, 400)])
     events = dialogues(compile_ass(spec, FONT))
     assert {override_blocks(t)[1] for *_, t in events} == {"SO I WON"}
-    highlighted = [re.findall(r"\{\\1c&H4DE1FF&\}([^{]*)\{", t)[0] for *_, t in events]
+    highlighted = [m[0] for *_, t in events if (m := re.findall(r"\{\\1c&H4DE1FF&\}([^{]*)\{", t))]
     # "i" and "won" both start on frame 2: the later word takes the highlight, "I" stays in the line.
     assert highlighted == ["SO", "WON"]
     assert all(s < e for s, e, *_ in events)
