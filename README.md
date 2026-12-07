@@ -18,7 +18,7 @@ Dependencies: pydantic 2, SQLModel (SQLAlchemy 2), Alembic, numpy, yt-dlp, pywhi
 ASR is whisper.cpp `large-v3-turbo` on Metal (pywhispercpp; Apple Silicon). The first transcription downloads the ~1.6 GB model to `~/Library/Application Support/pywhispercpp/models/`, and the worker keeps it loaded (~1 GB RAM). Tests never load it. Settings (environment, read by the worker):
 
 - `CLIPSTUDIO_ASR_DTW=0` turns off DTW word timestamps (on by default; changing it re-transcribes, since it is part of the ASR cache key).
-- `CLIPSTUDIO_CAPTION_HIGHLIGHT=1` lights the spoken word in captions of newly packaged clips (off by default, see docs/SPEC.md Decisions, ASR).
+- `CLIPSTUDIO_CAPTION_HIGHLIGHT=0` turns off the spoken-word highlight in captions of newly packaged clips (on by default, see docs/SPEC.md Decisions, ASR).
 SQLite must be 3.35 or later (the job claim uses `UPDATE … RETURNING`). The data folder defaults to `data/` at the repo root (or `$CLIPSTUDIO_DATA`).
 
 Migrations live in `backend/migrations/`; the worker applies them on start (`app.db.migrate`).

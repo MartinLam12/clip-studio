@@ -98,13 +98,13 @@ def test_caption_warnings_become_clip_warnings():
     assert [(w["code"], w.get("detail")) for w in out.warnings] == [("asr_failed", "model crashed")]
 
 
-def test_new_specs_have_the_highlight_off_unless_asked():
-    assert pkg().spec.captions.style.highlight_words is False
-    assert pkg(highlight_words=True).spec.captions.style.highlight_words is True
+def test_new_specs_have_the_highlight_on_unless_turned_off():
+    assert pkg().spec.captions.style.highlight_words is True
+    assert pkg(highlight_words=False).spec.captions.style.highlight_words is False
 
 
-@pytest.mark.parametrize(("value", "on"), [(None, False), ("", False), ("0", False), ("1", True), ("on", True),
-                                           ("TRUE", True)])
+@pytest.mark.parametrize(("value", "on"), [(None, True), ("1", True), ("on", True), ("0", False), ("off", False),
+                                           ("FALSE", False), ("no", False)])
 def test_highlight_setting(value, on):
     from app.packager import highlight_setting
 

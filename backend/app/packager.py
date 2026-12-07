@@ -33,7 +33,7 @@ FULL = {"x": 0, "y": 0, "w": 1, "h": 1}
 CAPTION_FONT_PX = 64
 HOOK_FONT_PX = 58
 PRESET_VERSION = 1
-HIGHLIGHT_ENV = "CLIPSTUDIO_CAPTION_HIGHLIGHT"  # "1" lights the spoken word; default off (docs/SPEC.md Decisions, ASR)
+HIGHLIGHT_ENV = "CLIPSTUDIO_CAPTION_HIGHLIGHT"  # "0" turns the spoken-word highlight off; default on
 SEGMENT_ID = "seg_01"
 
 # preset -> (caption anchor_y, hook anchor_y)
@@ -95,13 +95,14 @@ def layers_for(decision: LayoutDecision) -> list[dict[str, Any]]:
 
 
 def highlight_setting(environ: Mapping[str, str] | None = None) -> bool:
-    """Spoken-word highlight for new specs: off unless ``CLIPSTUDIO_CAPTION_HIGHLIGHT`` is 1/true/on/yes.
+    """Spoken-word highlight for new specs: on unless ``CLIPSTUDIO_CAPTION_HIGHLIGHT`` is 0/false/off/no.
 
-    Off by default because whisper.cpp word starts are off by more than 300 ms
-    for 1 word in 10 (W2-A2 timing check); captions still show 1-3 word lines.
+    The W2-A2 timing check put whisper.cpp DTW word-start p90 at 326 ms (over
+    the 300 ms rule), but the highlight was checked by eye on a real clip and
+    turned on by default (docs/SPEC.md Decisions, ASR).
     """
     env = os.environ if environ is None else environ
-    return env.get(HIGHLIGHT_ENV, "").strip().lower() in {"1", "true", "on", "yes"}
+    return env.get(HIGHLIGHT_ENV, "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
 def package(
@@ -115,7 +116,7 @@ def package(
     font: PinnedFont,
     hook_text: str | None = None,
     credit: str = "",
-    highlight_words: bool = False,
+    highlight_words: bool = True,
 ) -> Packaged:
     """ClipSpec revision 1 for one interval. Raises ``pydantic.ValidationError`` if it is invalid."""
     segment = Segment(id=SEGMENT_ID, source_in_ms=start_ms, source_out_ms=end_ms)
