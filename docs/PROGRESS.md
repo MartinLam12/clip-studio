@@ -922,3 +922,18 @@ Backend picked by you: whisper.cpp large-v3-turbo on Metal via pywhispercpp 1.5.
 - The 1 s short-cut tolerance was not checked against a real ingested VOD (none in `data/`). If Twitch's listed duration runs more than 1 s past the audio, the last window fails with a warning.
 - Lines can span a sentence end ("IS UP. TWEET"). This is existing grouping behaviour, not changed here.
 - Watched by you 2026-12-07: captions are fine. Ticked.
+
+## 2026-12-07 Caption polish (after W2-A2)
+
+You asked for this after watching the W2-A2 clips.
+
+- **A line never spans two sentences.** A word ending in `.` `?` `!` or `…` ends its line, even when there's a closing quote or bracket after the mark. "IS UP. TWEET" now shows as "IS UP." then "TWEET IS UP.". `3.5` does not break a line.
+- **At least 600 ms on screen.** A short line is held, with no word lit, into the gap after it. It never runs past the next line's start. It also stops at the cut that ends its segment, so text never shows over the next shot; you didn't ask for that limit. If the next line starts sooner, or the clip ends, the line is shorter.
+- **Spoken-word highlight on by default.** `CLIPSTUDIO_CAPTION_HIGHLIGHT=0` turns it off. The ASR row in SPEC Decisions records that you overrode the 300 ms rule after checking by eye.
+- SPEC Captions lists both line rules. In the README, the API command now uses `uv run uvicorn`: on this machine a bare `uvicorn` is Anaconda's.
+- **Checks**:
+  - 750 backend tests pass.
+  - verify-render: the three presets plus the flash/beep fixture with highlight on (`tmp/polish/verify_out/`). All are h264 + aac, 1080x1920, 30 fps, 300 frames. Flash and beep line up at 2.000/2.00002 s and 4.500/4.50002 s.
+  - I looked at the 9 frames in `tmp/frames/polish_fx/`.
+  - The W2-A2 Lacy clip was re-rendered with the new rules: `tmp/polish/clip/video.mp4`, frames in `tmp/frames/polish_clip/`. 22 lines, none spans a sentence end, none overlaps. Each line under 600 ms runs straight into the next line or into the clip end.
+- Not done: a smoke start of the API and worker was denied in this session, so the start commands were not run here.

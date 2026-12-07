@@ -29,7 +29,7 @@ Requires Node 20.9 or later. Next.js 16 (App Router, TypeScript), React 19; Play
 The browser only talks to Next; `/api/*` is proxied to the API (`$CLIPSTUDIO_API_URL`, default `http://127.0.0.1:8000`).
 
 ```sh
-cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000   # API
+cd backend && uv run uvicorn app.main:app --host 127.0.0.1 --port 8000   # API (uv run: a bare `uvicorn` may be another Python's)
 cd web
 npm install
 npm run dev                         # http://127.0.0.1:3000
