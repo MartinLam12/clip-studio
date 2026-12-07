@@ -294,8 +294,12 @@ def retry_job(session: Session, job_id: int) -> int:
     if job.stage == "render" and render is None:
         raise EditError(409, "wrong_state", f"render job {job_id} has no render row")
     clip_id, revision = (render.clip_id, render.spec_revision) if render else (None, None)
+    gen_id = job.generation_id
     session.rollback()  # end any read; the next statement is the first write
     try:
+        # A cancel that commits after the check above must not be undone by this retry.
+        if gen_id is not None and not generations.lock_if_not_cancelled(session, gen_id):
+            raise EditError(409, "wrong_state", f"generation {gen_id} was cancelled; its jobs are not retried")
         if render is not None:
             # Same guard as submit_spec: the write lock and the revision
             # check in one step, so a save cannot slip in before the retry.

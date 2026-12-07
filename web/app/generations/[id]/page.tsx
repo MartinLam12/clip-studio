@@ -97,10 +97,11 @@ export default function GalleryPage() {
   const generationErrors = gen?.errors.filter((e) => !e.clip_id) ?? [];
   // Clips with a playable video: the ones the ZIP holds.
   const readyCount = clips.filter((c) => c.render).length;
-  const canCancel = gen !== null && !isFinal(gen.state);
+  // Hidden while "cancelling": the cancel took, a running job is still stopping.
+  const canCancel = gen !== null && !isFinal(gen.state) && gen.stage !== "cancelling";
   // Retry failed or interrupted items only; a cancelled generation is not retried (the API says 409).
-  const canRetry =
-    gen !== null && isFinal(gen.state) && gen.state !== "cancelled" && (gen.errors.length > 0 || clips.some((c) => c.retry));
+  // `retryable` uses the same rules as the endpoint, so the button never leads to `nothing_to_retry`.
+  const canRetry = gen !== null && isFinal(gen.state) && gen.state !== "cancelled" && gen.retryable;
 
   return (
     <>

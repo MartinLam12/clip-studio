@@ -29,6 +29,7 @@ const STAGES: Record<string, string> = {
   render: "Rendering clips",
   export: "Exporting clips",
   queued: "Waiting for the worker",
+  cancelling: "Cancelling: stopping the running step",
   done: "Done",
 };
 

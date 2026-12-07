@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -394,7 +395,8 @@ def end_analysis(session: Session, generation_id: str | None, status: str) -> No
     gen = session.get(Generation, generation_id, populate_existing=True)
     if gen is None or selection(gen).get("frozen"):
         return
-    gen.state = "cancelled" if status == "cancelled" else "failed"
+    # A generation you stopped is cancelled, even if its flagged analysis then failed.
+    gen.state = "cancelled" if status == "cancelled" or gen.cancel_requested else "failed"
     gen.finished_at = now_ms()
     session.add(gen)
 
@@ -574,6 +576,18 @@ def _needs_start(session: Session, gen: Generation) -> str | None:
     return None
 
 
+def lock_if_not_cancelled(session: Session, generation_id: str) -> bool:
+    """Take the write lock and check the generation is not cancelled, in one step. No commit.
+
+    Must be the transaction's first write: a cancel that commits between an
+    earlier read and the retry's insert would otherwise be undone by it.
+    """
+    res = session.execute(update(Generation).where(Generation.id == generation_id,
+                                                   Generation.cancel_requested == False)  # noqa: E712
+                          .values(cancel_requested=False))
+    return res.rowcount == 1
+
+
 def can_retry(session: Session, gen: Generation) -> bool:
     """Would POST /generations/{id}/retry queue anything (or restart the generation)?"""
     if gen.cancel_requested:
@@ -595,7 +609,11 @@ def retry_generation(session: Session, generation_id: str) -> list[dict[str, Any
         raise RequestError(404, "not_found", f"no generation {generation_id!r}")
     if gen.cancel_requested:
         raise RequestError(409, "wrong_state", f"generation {generation_id} was cancelled; start a new one")
+    session.rollback()  # end any read; the guarded update below is the first write
     try:
+        if not lock_if_not_cancelled(session, generation_id):
+            raise RequestError(409, "wrong_state", f"generation {generation_id} was cancelled; start a new one")
+        gen = session.get(Generation, generation_id, populate_existing=True)
         targets = retry_targets(session, gen)
         retried: list[dict[str, Any]] = []
         restart = False
@@ -626,6 +644,10 @@ def retry_generation(session: Session, generation_id: str) -> list[dict[str, Any
         session.flush()
         reopen(session, gen)
         session.commit()
+    except jobs.JobStateError as e:
+        # Another retry of the same item got there first (two tabs, a stale page).
+        session.rollback()
+        raise RequestError(409, "wrong_state", str(e)) from None
     except BaseException:
         session.rollback()
         raise

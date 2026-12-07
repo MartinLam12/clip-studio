@@ -459,3 +459,66 @@ def test_regenerate_one_clip_retries_its_package_job(client, engine, stages, mid
     assert b_retry == {"job_id": g["b_render"], "stage": "render"}
     assert client.post(f"/jobs/{b_retry['job_id']}/retry").status_code == 202
     assert statuses(engine, g["generation_id"])[g["b"]] == "rendering"
+
+
+# --- review fixes: races and stored state -----------------------------------
+
+def test_cancel_that_commits_during_a_retry_is_not_undone(client, engine, stages, mid_render, monkeypatch):
+    """A cancel lands after retry_job's first read but before its insert: 409, nothing queued."""
+    g = mid_render
+    end_job(engine, stages, g["b_render"])  # B failed while C's package is still pending
+    real = jobs.render_for_job
+
+    def cancel_meanwhile(s, job_id):
+        with db.session(engine) as other:
+            generations.cancel_generation(other, g["generation_id"])
+        return real(s, job_id)
+
+    monkeypatch.setattr(jobs, "render_for_job", cancel_meanwhile)
+    assert_error(client.post(f"/jobs/{g['b_render']}/retry"), 409, "wrong_state")
+    monkeypatch.undo()
+    with db.session(engine) as s:
+        assert s.exec(select(Job).where(Job.status == "pending")).all() == []
+    assert gen_view(client, g["generation_id"])["state"] == "cancelled"
+
+
+def test_lock_if_not_cancelled(client, engine, mid_render):
+    g = mid_render
+    with db.session(engine) as s:
+        assert generations.lock_if_not_cancelled(s, g["generation_id"]) is True
+        s.rollback()
+    client.post(f"/generations/{g['generation_id']}/cancel")
+    with db.session(engine) as s:
+        assert generations.lock_if_not_cancelled(s, g["generation_id"]) is False
+        assert generations.lock_if_not_cancelled(s, "gen_nope") is False
+        s.rollback()
+
+
+def test_two_generation_retries_of_the_same_item_give_409_not_500(client, engine, stages, mid_render, monkeypatch):
+    """A second retry that read the same (stale) targets hits the run_key guard."""
+    g = mid_render
+    pkg = job_of(engine, "package", g["c"]).id
+    end_job(engine, stages, pkg)
+    assert client.post(f"/generations/{g['generation_id']}/retry").status_code == 202
+    monkeypatch.setattr(generations, "retry_targets", lambda s, gen: [s.get(Job, pkg)])
+    assert_error(client.post(f"/generations/{g['generation_id']}/retry"), 409, "wrong_state")
+    monkeypatch.undo()
+    with db.session(engine) as s:
+        pending = s.exec(select(Job).where(Job.status == "pending", Job.stage == "package")).all()
+        assert [j.attempt for j in pending] == [2]
+
+
+def test_cancelled_analysis_that_fails_anyway_stores_cancelled(client, engine, stages):
+    first = create(client, key="k0")
+    ingest_ok(engine, first["vod_id"])
+    out = create(client, key="k1", mode="auto", intervals=None)
+    analyze = job_of(engine, "analyze").id
+    with db.session(engine) as s:
+        _running(s, analyze)
+    assert client.post(f"/generations/{out['generation_id']}/cancel").json()["stage"] == "cancelling"
+    # The flagged analysis ends with its own error, not a clean cancel.
+    with db.session(engine) as s:
+        jobs.fail(s, analyze, "signals_failed", "boom", on_end=stages["analyze"].on_end)
+    with db.session(engine) as s:
+        assert s.get(Generation, out["generation_id"]).state == "cancelled"
+    assert gen_view(client, out["generation_id"])["state"] == "cancelled"

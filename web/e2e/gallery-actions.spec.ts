@@ -55,6 +55,7 @@ function generation(state: string, clips: Clip[], errors: unknown[] = []) {
       failed: clips.filter((c) => c.status === "failed").length,
     },
     errors,
+    retryable: errors.length > 0 && state !== "cancelled",
     profile: { id: "prf_mock", name: "Lacy", confirmed: true },
     created_at: 1_765_000_000_000,
     finished_at: null,
@@ -82,8 +83,9 @@ test("cancel: confirm, stop the generation, keep the ready clip", async ({ page 
   await mockGallery(page, () => ({ gen, clips }));
   await page.route("**/api/generations/gen_mock/cancel", (route: Route) => {
     calls.push(route.request().method());
-    clips = [clip("clp_a", 1, "ready"), clip("clp_b", 2, "cancelled"), clip("clp_c", 3, "cancelled")];
-    gen = generation("cancelled", clips);
+    // B's render was asked to stop and is still running: "cancelling" first.
+    clips = [clip("clp_a", 1, "ready"), clip("clp_b", 2, "rendering"), clip("clp_c", 3, "cancelled")];
+    gen = { ...generation("running", clips), stage: "cancelling" };
     return route.fulfill({ status: 202, json: gen });
   });
 
@@ -105,8 +107,15 @@ test("cancel: confirm, stop the generation, keep the ready clip", async ({ page 
     return d.accept();
   });
   await cancel.click();
-  await expect(page.getByTestId("generation-state")).toHaveText("Cancelled");
+  await expect(page.locator(".summary")).toContainText("Cancelling: stopping the running step");
+  await expect(page.getByTestId("cancel-generation")).toHaveCount(0); // the cancel took; no second confirm
   expect(calls).toEqual(["POST"]);
+  await shoot(page, "w5r1-gallery-cancelling");
+
+  // The worker stops B's render: the generation ends cancelled.
+  clips = [clip("clp_a", 1, "ready"), clip("clp_b", 2, "cancelled"), clip("clp_c", 3, "cancelled")];
+  gen = generation("cancelled", clips);
+  await expect(page.getByTestId("generation-state")).toHaveText("Cancelled", { timeout: 6_000 });
   await expect(page.getByTestId("cancel-generation")).toHaveCount(0);
   await expect(page.getByTestId("retry-generation")).toHaveCount(0); // a cancelled generation is not retried
   await expect(page.getByTestId("regenerate")).toHaveCount(0);
@@ -205,7 +214,9 @@ test("cancel a real generation through the API proxy", async ({ page, request })
   const res = await request.post("/api/generations", {
     headers: { "Idempotency-Key": `w5r1-${Date.now()}` },
     data: {
-      source_url: "https://www.twitch.tv/videos/444444444",
+      // A new VOD each run: a VOD already ready would start transcription at
+      // once, and the worker could claim it before the cancel lands.
+      source_url: `https://www.twitch.tv/videos/${4_000_000_000 + (Date.now() % 1_000_000_000)}`,
       permission_confirmed: true,
       mode: "manual",
       intervals: [10_000, 20_000, 30_000].map((s) => ({ start_ms: s, end_ms: s + 6_000 })),

@@ -30,6 +30,8 @@ export type Generation = {
   stage: string;
   counts: { selected: number; ready: number; warning: number; failed: number };
   errors: JobErrorInfo[];
+  /** POST /generations/{id}/retry has failed or interrupted items to run again. */
+  retryable: boolean;
   /** The streamer profile packaging uses for this generation, if any. */
   profile: { id: string; name: string; confirmed: boolean } | null;
   created_at: number;
