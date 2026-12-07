@@ -23,6 +23,7 @@ Unattended runs append one entry per task: what changed, what was checked, and a
 - (W4-X1) The outro rule with the task's phrase list does not demote clips 5 or 8 on VOD 2949545691: neither clip says any listed phrase (see the 2026-12-07 W4-X1 entry). Proposal, to decide by you, since it is fitted to one VOD: add "about to get off", "wrap this up", "very tired", "i'm exhausted" (and maybe "raiding"). With those added, a replay demotes 5 and 8 past the cap and keeps 1, 2, 4. You can try it now without a code change via `CLIPSTUDIO_SIGNOFF_PHRASES`. Also open: whether "transcript window" should mean the clip's own words (as built) or each candidate's own ±60 s window, and whether a demoted clip may fall past the cap of 12 (as built) or must always be kept.
 - (W4-X2) "Moment scoring > Bin" says "Chat: messages per bin" and does not mention the bot/command filter that is now built. Proposal: add "excluding bot accounts (`CLIPSTUDIO_CHAT_BOTS`) and messages starting with "!"" to that row. Also open: Twitch alert texts with no bot sender (Hype Train, "gifted", "subscribed": 169 on VOD 2949545691) are not filtered. They may come from a bot account, which only a fresh chat download (now with senders) can show.
 - (W4-X3) "Moment scoring > Select" says the second deduplication reruns the IoU rule and does not mention the near-duplicate rule that is now built. Proposal: add "and drops a clip that overlaps a higher-ranked selected clip by more than 5 s (`CLIPSTUDIO_MAX_OVERLAP_S`; empty turns it off), tuned on one VOD (2949545691)". Note that with clips of 10 s or more, IoU ≥ 0.5 always means more than 5 s of overlap, so at the default the IoU rule no longer changes any result.
+- (W4-L1) "Layout decision" row 2 says "No profile". Built literally: the face check runs only when the generation has no profile. A draft (unconfirmed) profile, or one whose geometry doesn't match, still goes straight to safe fit without a face check. Proposal: say whether an unusable profile should fall through to the face check. Also, "large" and "safe bounds" have no numbers in the spec. Built as face height ≥ 15 % of the frame, confidence ≥ 0.5, exactly one such face per counted frame, and a fixed 9:16 crop that keeps every counted face 5 % of the crop size away from its edges. Proposal: record these as starting values next to the 80 %. Note that a face hidden for a moment (hands over the face, looking down) counts as a miss: on a real 16 s Just Chatting window, 2 of 8 frames were like that, so the clip got safe fit (see the W4-L1 entry).
 
 ## 2026-12-03 W1-X1
 
@@ -1039,3 +1040,45 @@ Near-duplicate rule (`app/analysis/select.py`, read in `app/analyze_stage.py`).
   - Added the integration tests that check the setting reaches `select()`.
 
   Not done: SPEC.md is not edited, because the task didn't ask for it. The rule is recorded under Spec proposals instead.
+
+## 2026-12-07 W4-L1
+
+Face check for streamers without a profile (`app/facecheck.py`, used by `app/layout.py` and `PackageStage` in `app/pipeline.py`).
+
+- **Benchmark first** (`tmp/w4l1/bench.py`, frames and `report.json` in `tmp/w4l1/out/`). Candidates on Python 3.13:
+  - OpenCV 5.1 (`opencv-python-headless`) installs, but ships no face model (the Haar cascades are gone).
+  - MediaPipe 1.3 installs, but has no `solutions` API, and its tasks API needs a `.tflite` model download.
+  - OpenCV 4.14 installs with the Haar cascades.
+  - Apple Vision (`pyobjc-framework-Vision` 13.1) installs and needs no model.
+  - Results on 2 real sections of VOD vod_92b768cb5e9a3bfc (36 frames) and the facecam fixture (30 frames), at 640 px wide:
+    - Haar found a "face" in a clock ornament (x≈0.77) in 9 frames and missed a small face in 4 of 7 frames where Vision found it.
+    - Vision had no false positives (confidence 0.58–0.89), and both found nothing in the fixture.
+    - Speed: 5–20 ms per frame for Haar, 5–32 ms for Vision.
+  - **Chosen: Apple Vision** (`VNDetectFaceRectanglesRequest`), macOS only, added as `pyobjc-framework-vision; sys_platform == 'darwin'`. Elsewhere, or with `CLIPSTUDIO_FACE_CHECK=0`, there is no detector, which means safe fit.
+- **The rule.** Only clips with no profile are checked.
+  - Sampling: 1 frame per 2 s, 3–30 frames, each at the centre of an equal slot of the clip. One ffmpeg run seeks by VOD time (`offset_ms` + pts, minus the container start, as in the renderer) and writes 640 px PNGs to the job's tmp dir.
+  - A frame is a hit when it has exactly one face that is ≥ 15 % of the frame height with confidence ≥ 0.5. Smaller faces and low-confidence faces are ignored.
+  - Talking-head needs hits in ≥ 80 % of frames. The crop is the largest 9:16 window (full height on 16:9), centred on the union of all hit faces, and every hit face must sit 5 % of the crop size inside its edges.
+  - Anything else gives safe fit with code `face_too_few` or `face_out_of_bounds`, and no crop. A detector error, ffmpeg error, probe error or timeout gives `face_check_failed`, and a missing detector gives `no_detector`. None of these fails the clip; cancellation still stops the job.
+- **Stored on the clip:** `clips.layout_json` (migration 0003) holds the preset, code, reason, rects, and the face check's frame times, per-frame faces, hit count and detector identity. The clips API returns it as `layout`. The safe-fit warning text now gives the face check's reason.
+- **Tests** (892 backend tests pass):
+  - `tests/unit/test_facecheck.py`: sampling counts and positions, seek math, crop size per aspect, the pass cases (stable face, exactly 80 %, small second face, low confidence, edge margin, vertical source), and **T37**: flicker (11 of 15), jumping, drifting wider than the crop (real numbers), two faces, small facecam, no face, face cut by the frame edge or the top. Each T37 case asserts safe fit, no crop and the reason. Also: the Vision box flip, failures, the env switch, and a Hypothesis property test (400 cases over 9 source sizes) that a crop is always valid, 9:16, and holds every hit.
+  - `tests/integration/test_face_check.py`: seeking through a section offset, checked by pixel colour where the fixture's facecam moves at 30 s; every sampled frame reaches the detector; real Vision finds no face in the fixture (30 frames). Through the worker: a stable scripted face gives talking-head with the crop in the spec and in `layout`, and renders 1080×1920 / 180 frames; flicker (T37), no detector, the env switch, a detector that cannot start, and a probe failure each give safe fit, not a failed clip.
+- **verify-render.** `tmp/verify_render.py` renders all three presets. Each is h264/aac, 1080×1920, 30 fps, 300 frames. The flash frames and beep onsets line up at 2.0 and 4.5 s. Sheets: `tmp/frames/{stacked-facecam,talking-head,safe-fit-blur}/sheet.png`.
+  - Face check end to end (`tmp/w4l1/verify.py`), with the real Vision, packager and renderer:
+    - Facecam fixture 20–30 s: safe fit, "0 of 5", 300 frames. `tmp/frames/w4l1-fixture/` shows blurred fill, the hook above the strip, and no bars.
+    - Real section, 10 s, face visible: **talking-head**, 5 of 5, crop x=0.362. `tmp/frames/w4l1-real_th/{10,50,90}.png` show the face centred and uncut, no bars, the hook fully visible at the top, and captions on the chest below the face.
+    - Real 16 s: safe fit, 6 of 8. The 2 misses are real: hands over the face (`tmp/w4l1/verify/real_steady_faces/face_05.png`, `face_07.png`).
+    - Real 40 s: safe fit, `face_out_of_bounds`; the streamer moves over 0.38–0.70 of the width. `tmp/frames/w4l1-real_moving/sheet.png`.
+- **Review** (subagent). Fixed:
+  - A probe error in the face check failed the clip. It now gives safe fit, and there is no probe at all when there is no detector.
+  - A Vision start-up error other than ImportError failed the clip. It now means no detector.
+  - The Vision bottom-left box flip had no test. It is now a pure function with a unit test.
+  - A weak Rect test was replaced by the Hypothesis property test.
+  - Added tests for the default-detector path, the env switch, and both fallbacks.
+- **Uncertain or not done.**
+  - No test runs Vision on a real face, since there is no face image I may commit. The flip was cross-checked by hand: on the same real frame Haar (top-left native) gave y=0.369, h=0.253 and Vision gave y=0.407, h=0.229.
+  - Vision results may differ across macOS versions; the request revision is stored, not the OS build.
+  - Captions sit at y≈0.70 in talking-head, and a face low in the frame could be covered. The safe-bounds check doesn't look at this (spec silent).
+  - The face check doesn't run for draft profiles (see Spec proposals), and Lacy's profile is still a draft (W2-P2).
+  - Thresholds were tuned on one stream.
