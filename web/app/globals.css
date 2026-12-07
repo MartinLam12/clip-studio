@@ -272,6 +272,10 @@ select:focus {
   align-items: center;
 }
 
+.summary .download-all {
+  margin-left: auto;
+}
+
 .summary .source {
   color: var(--muted);
   overflow-wrap: anywhere;

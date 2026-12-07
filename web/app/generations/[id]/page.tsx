@@ -62,6 +62,8 @@ export default function GalleryPage() {
   const done = gen ? gen.counts.ready + gen.counts.failed + clips.filter((c) => c.status === "cancelled").length : 0;
   const total = gen?.counts.selected ?? 0;
   const generationErrors = gen?.errors.filter((e) => !e.clip_id) ?? [];
+  // Clips with a playable video: the ones the ZIP holds.
+  const readyCount = clips.filter((c) => c.render).length;
 
   return (
     <>
@@ -80,6 +82,17 @@ export default function GalleryPage() {
               <span>{isFinal(gen.state) ? `${gen.counts.ready} of ${total} clips ready` : stageLabel(gen.stage)}</span>
               {gen.counts.warning > 0 && <span className="hint">{gen.counts.warning} with warnings</span>}
               {gen.counts.failed > 0 && <span className="hint">{gen.counts.failed} failed</span>}
+              {readyCount > 0 && (
+                <a
+                  className="btn download-all"
+                  href={fileUrl(`/generations/${encodeURIComponent(id)}/download-all`)}
+                  download
+                  data-testid="download-all"
+                  title="One ZIP of every ready clip, with a manifest of warnings and clips left out"
+                >
+                  Download all ({readyCount})
+                </a>
+              )}
             </div>
             {gen.source_url && <p className="source">{gen.source_url}</p>}
             {!isFinal(gen.state) && total > 0 && (

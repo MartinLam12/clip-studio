@@ -20,12 +20,14 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlmodel import Session, select
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import db, edits, frames, generations, posts
+from app import download_all as download_all_mod
 from app.files import resolve_data_path
 from app.layout import dump_rect, parse_rect, profile_preset, required_rects, RectError
 from app.models import (Asset, Clip, ClipSpecRow, Export, Generation, Post, Render, StreamerProfile, Vod,
@@ -382,6 +384,19 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         with sess() as s:
             gen = _generation(s, generation_id)
             return {"generation_id": gen.id, "clips": _clips_json(s, gen)}
+
+    @app.get("/generations/{generation_id}/download-all")
+    def download_all(generation_id: str) -> StreamingResponse:
+        with sess() as s:
+            p = download_all_mod.plan(s, data_dir, _generation(s, generation_id))
+        if not p.entries:
+            p.close()
+            raise ApiError(409, "nothing_ready", f"generation {generation_id} has no ready clips to download")
+        # The background task closes the files even if the client leaves before
+        # the stream starts (an unstarted generator never runs its finally).
+        return StreamingResponse(download_all_mod.stream(p), media_type="application/zip",
+                                 background=BackgroundTask(p.close),
+                                 headers={"Content-Disposition": f'attachment; filename="{generation_id}.zip"'})
 
     @app.get("/renders/{render_id}/file")
     def render_file(render_id: str) -> FileResponse:

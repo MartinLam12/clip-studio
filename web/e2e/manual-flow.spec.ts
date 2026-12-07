@@ -101,6 +101,24 @@ test("T23 manual flow: 5 timestamps give 5 downloadable clips", async ({ page, r
   expect(file.suggestedFilename()).toMatch(/\.mp4$/);
   expect(await file.failure()).toBeNull();
 
+  // Download all (W5-D1, T41): one stored ZIP with the 5 videos and a manifest.
+  const all = page.getByTestId("download-all");
+  await expect(all).toHaveText("Download all (5)");
+  const zipHref = (await all.getAttribute("href"))!;
+  expect(zipHref).toBe(`/api/generations/${generationId}/download-all`);
+  const zipRes = await request.get(zipHref);
+  expect(zipRes.status()).toBe(200);
+  expect(zipRes.headers()["content-type"]).toBe("application/zip");
+  const zip = await zipRes.body();
+  expect(zip.subarray(0, 4).toString("latin1")).toBe("PK\x03\x04");
+  const names = centralDirectoryNames(zip);
+  expect(names[0]).toBe("manifest.json");
+  expect(names.slice(1)).toHaveLength(5);
+  for (const n of names.slice(1)) expect(n).toMatch(/^0[1-5]_clp_[^/]+\.mp4$/);
+  const [zipFile] = await Promise.all([page.waitForEvent("download"), all.click()]);
+  expect(zipFile.suggestedFilename()).toBe(`${generationId}.zip`);
+  expect(await zipFile.failure()).toBeNull();
+
   // The inline player loads the render.
   await expect
     .poll(() => page.locator("video").first().evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 20_000 })
@@ -120,6 +138,24 @@ test("T23 manual flow: 5 timestamps give 5 downloadable clips", async ({ page, r
   await expect(row).toContainText("Completed");
   await shoot(page, "w2u1-home-recent");
 });
+
+/** File names from a ZIP's central directory, with the compression method checked to be "stored". */
+function centralDirectoryNames(zip: Buffer): string[] {
+  // End of central directory record (no archive comment, small enough for no ZIP64).
+  const eocd = zip.length - 22;
+  expect(zip.subarray(eocd, eocd + 4).toString("latin1")).toBe("PK\x05\x06");
+  const count = zip.readUInt16LE(eocd + 10);
+  let i = zip.readUInt32LE(eocd + 16);
+  const names: string[] = [];
+  for (let n = 0; n < count; n++) {
+    expect(zip.subarray(i, i + 4).toString("latin1")).toBe("PK\x01\x02");
+    expect(zip.readUInt16LE(i + 10)).toBe(0); // method 0 = stored
+    const [nameLen, extraLen, commentLen] = [zip.readUInt16LE(i + 28), zip.readUInt16LE(i + 30), zip.readUInt16LE(i + 32)];
+    names.push(zip.subarray(i + 46, i + 46 + nameLen).toString("utf8"));
+    i += 46 + nameLen + extraLen + commentLen;
+  }
+  return names;
+}
 
 test("unknown generation id shows a not-found page", async ({ page }) => {
   await page.goto("/generations/gen_does_not_exist");
