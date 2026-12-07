@@ -119,7 +119,7 @@ def run_ingest(tmp_path, ytdlp, chat, *, reserve=0, url=URL):
 
 def test_ingest_audio_only_with_chat(tmp_path, media_files):
     ytdlp = FakeYtDlp(twitch_info(), media_files)
-    chat = FakeChat([ChatMessage(500, "first"), ChatMessage(2500, "{\\b1}not a tag")])
+    chat = FakeChat([ChatMessage(500, "first"), ChatMessage(2500, "{\\b1}not a tag", "nightbot")])
     data, s, vod, job = run_ingest(tmp_path, ytdlp, chat)
 
     assert job.status == "succeeded", job.error_message
@@ -140,7 +140,8 @@ def test_ingest_audio_only_with_chat(tmp_path, media_files):
     chat_asset = s.exec(select(Asset).where(Asset.vod_id == vod.id, Asset.kind == "chat")).one()
     assert chat_asset.relative_path == f"media/{vod.id}/chat/{chat_asset.id}.json"
     body = json.loads((data / chat_asset.relative_path).read_text())
-    assert body["messages"] == [{"t_ms": 500, "text": "first"}, {"t_ms": 2500, "text": "{\\b1}not a tag"}]
+    assert body["messages"] == [{"t_ms": 500, "text": "first", "author": None},
+                                {"t_ms": 2500, "text": "{\\b1}not a tag", "author": "nightbot"}]
     assert sha256_file(data / chat_asset.relative_path) == chat_asset.sha256
     assert chat_status(s, vod.id)["available"] is True
     assert not (data / "tmp" / str(job.id)).exists()

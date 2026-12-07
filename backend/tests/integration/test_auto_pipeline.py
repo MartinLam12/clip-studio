@@ -24,10 +24,13 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app import db, generations, jobs, proc
+from app.analysis import chat_filter, score
 from app.analysis import select as sl
+from app.analysis import signals as sig
 from app.analyze_stage import AnalyzeStage
 from app.jobs import NewJob, Outcome
 from app.main import create_app
+from app.media import ChatMessage
 from app.models import Asset, Candidate, Clip, Generation, Job
 from app.render_stage import RenderStage
 from app.worker import JobContext, JobError, Worker
@@ -160,6 +163,11 @@ def test_auto_pipeline_shape(completed):
         settings = sel["analysis"]["settings"]
         assert settings["signoff_phrases"] == list(sl.signoff_phrases_setting())
         assert settings["outro_min_signoffs"] == sl.OUTRO_MIN_SIGNOFFS
+        # W4-X2: the chat filter is recorded too, with how many messages it dropped.
+        assert settings["chat_filter"] == {"bots": sorted(chat_filter.DEFAULT_CHAT_BOTS), "drop_commands": True}
+        assert sel["analysis"]["chat"]["messages"] == {"total": len(CHAT), "kept": len(CHAT), "bots": 0,
+                                                       "commands": 0, "no_author": len(CHAT),
+                                                       "senders_recorded": True}
 
 
 # --- T31 ------------------------------------------------------------------
@@ -446,3 +454,46 @@ def test_auto_rejects_intervals_and_manual_rejects_analysis_overrides(tmp_path):
             gen = s.get(Generation, r.json()["generation_id"])
             assert json.loads(gen.settings_json)["analysis"] == {
                 "weights": {"audio": 1.0, "chat": 0.0}, "chat_lag_ms": 10_000, "threshold": 1.5}
+
+
+# --- W4-X2: bots and commands do not make moments ---------------------------
+
+BOT_BURST = [55_000 + i * 100 for i in range(150)]  # StreamElements alerts, 55-70 s
+CMD_FLOOD = [150_000 + i * 100 for i in range(150)]  # "!gamble", 150-165 s
+
+
+class AttributedChat:
+    """Viewer chat as in CHAT, plus a bot burst and a command flood, all with senders."""
+
+    def fetch(self, video_id, *, cancel):
+        msgs = ([ChatMessage(t, "PogChamp", "viewer") for t in CHAT]
+                + [ChatMessage(t, "thanks for the sub!", "StreamElements") for t in BOT_BURST]
+                + [ChatMessage(t, "!gamble all", "viewer") for t in CMD_FLOOD])
+        return sorted(msgs, key=lambda m: m.t_ms)
+
+
+def test_w4x2_bot_and_command_bursts_make_no_clip(vod, tmp_path):
+    # Without the filter, the bot burst is a moment of its own, and with the
+    # command flood too the bursts swamp the real chat moment (~102.5 s).
+    def chat_peaks(times):
+        s = sig.compute_signals(VOD_S * 1000, audio_db=None, chat_times_ms=times)
+        return [c.peak_ms for c in score.rank(s, {"audio": 1.0, "chat": 1.0})]
+
+    unfiltered = sorted(CHAT + BOT_BURST + CMD_FLOOD)
+    assert any(abs(p - 102_500) <= 15_000 for p in chat_peaks(CHAT))
+    assert any(40_000 <= p <= 60_000 for p in chat_peaks(sorted(CHAT + BOT_BURST)))
+    assert not any(abs(p - 102_500) <= 15_000 for p in chat_peaks(unfiltered))
+
+    data = tmp_path / "data"
+    with TestClient(create_app(data)) as client:
+        res = client.post("/generations", json=auto(), headers={"Idempotency-Key": "bots"})
+        assert res.status_code == 202, res.text
+        _, stages = fake_stages(vod, chat=AttributedChat(), duration_s=VOD_S, transcriber=FakeTranscriber())
+        stages["package"] = Noop()
+        run_worker(data, stages)
+        with db.session(engine(data)) as s:
+            sel = generations.selection(s.get(Generation, res.json()["generation_id"]))
+    assert sorted((i["start_ms"], i["end_ms"]) for i in sel["clips"]) == EXPECTED  # same as viewer chat alone
+    assert sel["analysis"]["chat"]["messages"] == {
+        "total": len(unfiltered), "kept": len(CHAT), "bots": len(BOT_BURST), "commands": len(CMD_FLOOD),
+        "no_author": 0, "senders_recorded": True}

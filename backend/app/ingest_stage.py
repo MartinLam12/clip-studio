@@ -32,7 +32,7 @@ from app.media import ChatSource, ChatUnavailable, MediaError, TwitchGqlChat, Ur
 from app.models import Asset, Job, Vod, new_id
 from app.worker import JobContext, JobError
 
-CHAT_SCHEMA_VERSION = 1
+CHAT_SCHEMA_VERSION = 2  # 2: messages carry the sender's login ("author")
 # Metadata duration is whole seconds and HLS ends on a segment boundary
 # (Twitch segments are up to 10 s); anything shorter is a truncated download.
 AUDIO_DURATION_TOLERANCE_S = 12.0
@@ -141,7 +141,7 @@ class IngestStage:
             chat_reason = None
             write_synced(chat_tmp, json.dumps({
                 "schema_version": CHAT_SCHEMA_VERSION, "video_id": vod_url.video_id,
-                "messages": [{"t_ms": m.t_ms, "text": m.text} for m in messages],
+                "messages": [{"t_ms": m.t_ms, "text": m.text, "author": m.author} for m in messages],
             }, ensure_ascii=False))
 
         audio_id = new_id("ast")

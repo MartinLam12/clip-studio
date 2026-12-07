@@ -4,9 +4,11 @@ docs/SPEC.md "Architecture > Pipeline order", "Moment scoring", "Cache keys",
 "Data model > State transitions":
 
 1. **Signals** (step 2). Loudness from the audio (16 kHz mono PCM) and chat
-   activity, in 5 s bins. Cached as a ``signals`` asset keyed by the audio
-   and chat hashes (a missing chat is a marker), the VOD duration and the
-   chat lag: weights and threshold do not change it.
+   activity, in 5 s bins; bot accounts and command-only messages are left
+   out of chat (:mod:`app.analysis.chat_filter`). Cached as a ``signals``
+   asset keyed by the audio and chat hashes (a missing chat is a marker),
+   the VOD duration, the chat lag and the chat filter: weights and threshold
+   do not change it.
 2. **Rank** (step 3) with the generation's weights and threshold. Zero
    candidates is a valid result: the generation ends ``empty``, without an
    ASR call.
@@ -35,7 +37,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app import generations, media, proc
-from app.analysis import score
+from app.analysis import chat_filter, score
 from app.analysis import select as selection
 from app.analysis import signals as sig
 from app.files import resolve_data_path, sha256_file, write_synced
@@ -61,9 +63,13 @@ def clip_row_id(generation_id: str, candidate_id: str) -> str:
     return _stable_id("clp", generation_id, candidate_id)
 
 
-def _chat_times(path: Path) -> list[int]:
+def _chat_filtered(path: Path, bots: tuple[str, ...]) -> tuple[list[int], dict[str, Any]]:
+    """Times of the messages that count, and the counts for the run summary."""
     raw = json.loads(path.read_text())
-    return [int(m["t_ms"]) for m in raw.get("messages", []) if isinstance(m.get("t_ms"), int)]
+    out = chat_filter.filter_chat((m for m in raw.get("messages", []) if isinstance(m, dict)), bots)
+    version = raw.get("schema_version")
+    senders = isinstance(version, int) and version >= chat_filter.SENDERS_SINCE_SCHEMA
+    return out.times_ms, {**out.counts(), "senders_recorded": senders}
 
 
 class AnalyzeStage:
@@ -108,9 +114,10 @@ class AnalyzeStage:
             chat_rel, chat_sha = (chat.relative_path, chat.sha256) if chat is not None else (None, None)
             chat_reason = None if chat is not None else (chat_meta.get("reason") or "chat unavailable")
 
-        signals, signals_asset_id, new_assets = self._signals(
+        bots = chat_filter.chat_bots_setting()
+        signals, signals_asset_id, chat_counts, new_assets = self._signals(
             ctx, vod_id=vod_id, duration_ms=duration_ms, audio_rel=audio_rel, audio_sha=audio_sha,
-            chat_rel=chat_rel, chat_sha=chat_sha, chat_lag_ms=chat_lag_ms)
+            chat_rel=chat_rel, chat_sha=chat_sha, chat_lag_ms=chat_lag_ms, bots=bots)
         candidates = score.rank(signals, weights, threshold=threshold)
         with ctx.session() as s:  # stopped during signals: skip ASR
             g = s.get(Generation, gen_id)
@@ -131,11 +138,12 @@ class AnalyzeStage:
 
         summary = {
             "settings": {"weights": weights, "chat_lag_ms": chat_lag_ms, "threshold": threshold,
-                         "signoff_phrases": list(signoffs), "outro_min_signoffs": selection.OUTRO_MIN_SIGNOFFS},
+                         "signoff_phrases": list(signoffs), "outro_min_signoffs": selection.OUTRO_MIN_SIGNOFFS,
+                         "chat_filter": chat_filter.settings_json(bots)},
             "signals_asset_id": signals_asset_id,
             "audio": {"active": signals.audio.active, "reason": signals.audio.reason},
             "chat": {"available": signals.chat.available, "active": signals.chat.active,
-                     "reason": chat_reason or signals.chat.reason},
+                     "reason": chat_reason or signals.chat.reason, "messages": chat_counts},
             "candidates": len(candidates),
             "asr_windows": [list(w) for w in windows],
         }
@@ -144,18 +152,21 @@ class AnalyzeStage:
     # --- signals ----------------------------------------------------------
 
     def _signals(self, ctx: JobContext, *, vod_id: str, duration_ms: int, audio_rel: str, audio_sha: str,
-                 chat_rel: str | None, chat_sha: str | None, chat_lag_ms: int) -> tuple[sig.Signals, str, list[NewAsset]]:
+                 chat_rel: str | None, chat_sha: str | None, chat_lag_ms: int,
+                 bots: tuple[str, ...]) -> tuple[sig.Signals, str, dict[str, Any] | None, list[NewAsset]]:
+        """Signals, their asset ID, the chat message counts (None without chat) and new assets."""
         key = canonical_hash({
             "stage": "signals", "schema_version": sig.SIGNALS_SCHEMA_VERSION, "audio_sha256": audio_sha,
             "chat": {"sha256": chat_sha} if chat_sha else {"missing": True},
             "duration_ms": duration_ms, "chat_lag_ms": chat_lag_ms,
             "params": {"bin_ms": sig.BIN_MS, "audio_baseline_ms": sig.AUDIO_BASELINE_MS,
-                       "chat_baseline_ms": sig.CHAT_BASELINE_MS},
+                       "chat_baseline_ms": sig.CHAT_BASELINE_MS, "chat_filter": chat_filter.settings_json(bots)},
         })
         cached = cached_asset(ctx, "signals", key)
         if cached is not None:
             path = resolve_data_path(ctx.data_dir, cached.relative_path)
-            return sig.Signals.from_json(json.loads(path.read_text())["signals"]), cached.id, []
+            doc = json.loads(path.read_text())
+            return sig.Signals.from_json(doc["signals"]), cached.id, doc.get("chat_messages"), []
 
         audio_path = resolve_data_path(ctx.data_dir, audio_rel)
         if not audio_path.is_file() or sha256_file(audio_path) != audio_sha:
@@ -171,12 +182,12 @@ class AnalyzeStage:
             raise JobError("timeout", str(e), transient=True) from e
         finally:
             wav.unlink(missing_ok=True)
-        chat_times = None
+        chat_times, chat_counts = None, None
         if chat_rel is not None:
             chat_path = resolve_data_path(ctx.data_dir, chat_rel)
             if not chat_path.is_file() or sha256_file(chat_path) != chat_sha:
                 raise JobError("chat_missing", f"chat file is missing or changed: {chat_rel}")
-            chat_times = _chat_times(chat_path)
+            chat_times, chat_counts = _chat_filtered(chat_path, bots)
         # Bins without decoded audio are NaN and get masked; chat None marks it unavailable.
         computed = sig.compute_signals(duration_ms, audio_db=level_db, chat_times_ms=chat_times,
                                        chat_lag_ms=chat_lag_ms)
@@ -184,10 +195,10 @@ class AnalyzeStage:
         # Rank what is stored (values rounded in JSON), so a cache hit ranks identically.
         signals = sig.Signals.from_json(doc)
         tmp = ctx.tmp_dir / "signals.json"
-        write_synced(tmp, json.dumps({"input_hash": key, "signals": doc}))
+        write_synced(tmp, json.dumps({"input_hash": key, "signals": doc, "chat_messages": chat_counts}))
         new = publish_derived(ctx, tmp, vod_id=vod_id, kind="signals", input_hash=key,
                               meta={"chat_lag_ms": chat_lag_ms, "n_bins": signals.n_bins})
-        return signals, new.id, [new]
+        return signals, new.id, chat_counts, [new]
 
     # --- fan-out ----------------------------------------------------------
 

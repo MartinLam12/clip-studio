@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app import db, generations
+from app.analysis import chat_filter
 from app.jobs import Outcome
 from app.main import create_app
 from app.models import Asset, Generation
@@ -76,6 +77,9 @@ def run(tmp_path_factory):
     out["default"] = generate("b")
     out["default_again"] = generate("c", {"weights": {"audio": 1.0, "chat": 1.0}, "threshold": 1.0})
     out["lag_10s"] = generate("d", {"chat_lag_ms": 10_000})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(chat_filter.CHAT_BOTS_ENV, "SomeBot")
+        out["bots_changed"] = generate("e")
     yield out
     client.__exit__(None, None, None)
     eng.dispose()
@@ -119,3 +123,17 @@ def test_t33_chat_lag_change_recomputes_signals_and_only_new_windows(run):
     for call in r["asr_calls"]:
         assert not seen & set(call), "a window already transcribed was sent to ASR again"
     assert r["state"] == "running"  # clips queued (packaging is stubbed out here)
+
+
+def test_w4x2_chat_filter_is_part_of_the_signals_key(run):
+    r, b = run["bots_changed"], run["default"]
+    assert r["signals"] == 3  # a new bot list means new signals
+    assert r["asr_calls"] == []  # the chat has no bot messages: same moments, cached windows
+    assert peaks(r) == peaks(b)
+    assert r["sel"]["analysis"]["settings"]["chat_filter"] == {"bots": ["somebot"], "drop_commands": True}
+    assert b["sel"]["analysis"]["settings"]["chat_filter"] == chat_filter.settings_json(chat_filter.DEFAULT_CHAT_BOTS)
+    # Counts come from the signals asset, also on a cache hit.
+    n = len(CHAT)
+    expected = {"total": n, "kept": n, "bots": 0, "commands": 0, "no_author": n, "senders_recorded": True}
+    assert b["sel"]["analysis"]["chat"]["messages"] == expected
+    assert run["default_again"]["sel"]["analysis"]["chat"]["messages"] == expected

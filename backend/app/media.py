@@ -421,6 +421,7 @@ class ChatUnavailable(Exception):
 class ChatMessage:
     t_ms: int  # VOD time
     text: str
+    author: str | None = None  # sender login, lowercased; None if unknown (deleted account)
 
 
 class ChatSource(Protocol):
@@ -481,7 +482,11 @@ class TwitchGqlChat:
             node = edge["node"]
             frags = (node.get("message") or {}).get("fragments") or []
             text = "".join(str(f.get("text") or "") for f in frags)[: self.MAX_TEXT]
-            out.append(ChatMessage(t_ms=int(round(float(node["contentOffsetSeconds"]) * 1000)), text=text))
+            commenter = node.get("commenter") or {}
+            login = commenter.get("login") or commenter.get("displayName")
+            author = (str(login).strip().casefold()[:100] if login else "") or None
+            out.append(ChatMessage(t_ms=int(round(float(node["contentOffsetSeconds"]) * 1000)), text=text,
+                                   author=author))
         has_next = bool((comments.get("pageInfo") or {}).get("hasNextPage"))
         next_cursor = edges[-1].get("cursor") if (has_next and edges) else None
         if has_next and not next_cursor:
