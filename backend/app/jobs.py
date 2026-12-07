@@ -138,7 +138,9 @@ def fail(session: Session, job_id: int, code: str, message: str, *, transient: b
         job = session.get(Job, job_id, populate_existing=True)
         assert job is not None
         retry_id = None
-        if status == "failed" and transient and job.attempt < MAX_ATTEMPTS:
+        # A job asked to stop (e.g. a render a newer spec revision replaced)
+        # is not retried even if it then fails with a transient error.
+        if status == "failed" and transient and not job.cancel_requested and job.attempt < MAX_ATTEMPTS:
             retry_id = _insert_retry(session, job, not_before=now_ms() + RETRY_DELAYS_MS[job.attempt])
         if on_end is not None:
             on_end(session, job, status if retry_id is None else "retrying")

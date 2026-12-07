@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlmodel import Session, select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import db, frames, generations, posts
+from app import db, edits, frames, generations, posts
 from app.files import resolve_data_path
 from app.layout import dump_rect, parse_rect, profile_preset, required_rects, RectError
 from app.models import (Asset, Clip, ClipSpecRow, Export, Generation, Post, Render, StreamerProfile, Vod,
@@ -165,6 +165,13 @@ def _profile_out(s: Session, p: StreamerProfile) -> dict[str, Any]:
     return profile_json(p) | {"frames_vod_id": frames_vod}
 
 
+class SpecIn(_Body):
+    """POST /clips/{id}/specs. ``spec`` is validated as a ClipSpec by edits.submit_spec."""
+
+    base_revision: Annotated[int, Field(strict=True, ge=1)]
+    spec: dict[str, Any]
+
+
 # --- frames ---------------------------------------------------------------
 
 def _parse_times(raw: str | None) -> list[int] | None:
@@ -243,7 +250,8 @@ def _clips_json(s: Session, gen: Generation) -> list[dict[str, Any]]:
             "revision": clip.current_revision,
             "warnings": json.loads(clip.warnings_json or "[]"),
             "layout": json.loads(clip.layout_json) if clip.layout_json else None,
-            "error": failures.get(clip.id) if clip.status == "failed" else None,
+            # A failed edit keeps the older video; its render error shows beside it.
+            "error": failures.get(clip.id) if clip.status == "failed" else edits.edit_failure(s, clip),
             "render": None if render is None else {"id": render.id, "spec_revision": render.spec_revision,
                                                    "url": f"/renders/{render.id}/file"},
             "export": None if exp is None else {"id": exp.id, "status": exp.status,
@@ -420,6 +428,34 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if path is None or not path.is_file() or (size is not None and path.stat().st_size != size):
             raise ApiError(410, "file_missing", "the file is no longer on disk")
         return path
+
+    # --- clips and spec revisions -----------------------------------------
+
+    @app.get("/clips/{clip_id}")
+    def get_clip(clip_id: str) -> dict:
+        with sess() as s:
+            clip = s.get(Clip, clip_id)
+            if clip is None:
+                raise ApiError(404, "not_found", f"no clip {clip_id!r}")
+            return edits.clip_json(s, clip)
+
+    @app.post("/clips/{clip_id}/specs", status_code=202)
+    def post_spec(clip_id: str, body: SpecIn) -> dict:
+        with sess() as s:
+            try:
+                spec, render = edits.submit_spec(s, clip_id, body.base_revision, body.spec)
+            except edits.EditError as e:
+                raise ApiError(e.status, e.code, e.message) from None
+            return {"clip_id": clip_id, "revision": spec.revision, "render_id": render.id, "job_id": render.job_id}
+
+    @app.post("/jobs/{job_id}/retry", status_code=202)
+    def retry_job(job_id: int) -> dict:
+        with sess() as s:
+            try:
+                new_id = edits.retry_job(s, job_id)
+            except edits.EditError as e:
+                raise ApiError(e.status, e.code, e.message) from None
+            return {"job_id": new_id, "retry_of": job_id}
 
     # --- posts ------------------------------------------------------------
 
