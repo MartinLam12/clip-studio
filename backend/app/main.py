@@ -439,6 +439,14 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                 raise ApiError(404, "not_found", f"no clip {clip_id!r}")
             return edits.clip_json(s, clip)
 
+    @app.get("/clips/{clip_id}/specs/{revision}")
+    def get_spec_revision(clip_id: str, revision: int) -> dict:
+        with sess() as s:
+            try:
+                return edits.revision_spec(s, clip_id, revision)
+            except edits.EditError as e:
+                raise ApiError(e.status, e.code, e.message) from None
+
     @app.post("/clips/{clip_id}/specs", status_code=202)
     def post_spec(clip_id: str, body: SpecIn) -> dict:
         with sess() as s:

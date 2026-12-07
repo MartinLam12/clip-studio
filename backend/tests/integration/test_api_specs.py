@@ -266,6 +266,71 @@ def test_revert_copies_an_old_spec_into_a_new_revision(client, engine, ready_cli
         assert json.loads(c.spec_json) == {**json.loads(a.spec_json), "revision": 3}
 
 
+def test_get_old_revision_spec_for_revert(client, engine, ready_clip):
+    """W5-E2: the editor reads an old revision's spec, then saves a copy of it as a new revision."""
+    save(client, 1, edited(ready_clip["spec"]))
+    res = client.get("/clips/clp_test/specs/1")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["clip_id"] == "clp_test" and body["revision"] == 1
+    with db.session(engine) as s:
+        assert body["spec"] == json.loads(s.get(ClipSpecRow, ("clp_test", 1)).spec_json)
+    assert client.get("/clips/clp_test/specs/2").json()["spec"]["segments"][0]["source_out_ms"] == 3_500
+
+    again = save(client, 2, body["spec"])
+    assert again.status_code == 202 and again.json()["revision"] == 3
+    assert client.get("/clips/clp_test/specs/3").json()["spec"] == {**body["spec"], "revision": 3}
+
+
+def test_get_revision_spec_errors(client, engine, ready_clip):
+    assert_error(client.get("/clips/clp_test/specs/2"), 404, "not_found")
+    assert_error(client.get("/clips/clp_nope/specs/1"), 404, "not_found")
+    assert client.get("/clips/clp_test/specs/abc").status_code == 422
+
+
+def test_trim_outside_the_files_video_frames_is_422(client, engine, ready_clip):
+    """A section file's video starts 0-1.5 s after its offset; an edit may not reach before or past it."""
+    with db.session(engine) as s:
+        asset = s.get(Asset, "asset_src")
+        asset.metadata_json = json.dumps({"video_start_ms": 900, "video_end_ms": 8_000})
+        s.add(asset)
+        s.commit()
+    assert client.get("/clips/clp_test").json()["video_range"] == {"start_ms": 900, "end_ms": 8_000}
+
+    before = rows(engine)
+    early = edited(ready_clip["spec"])
+    early["segments"][0]["source_in_ms"] = 500
+    err = assert_error(save(client, 1, early), 422, "outside_video")
+    assert "spec.segments" in err["message"] and "900" in err["message"]
+    late = edited(ready_clip["spec"])
+    late["segments"][0]["source_out_ms"] = 9_000
+    assert_error(save(client, 1, late), 422, "outside_video")
+    assert rows(engine) == before
+
+    ok = edited(ready_clip["spec"])
+    ok["segments"][0].update(source_in_ms=890, source_out_ms=8_010)  # within half a frame
+    assert save(client, 1, ok).status_code == 202
+
+
+def test_video_range_is_null_without_probe_metadata(client, engine, ready_clip):
+    assert client.get("/clips/clp_test").json()["video_range"] is None
+
+
+def test_clip_revisions_carry_a_summary(client, engine, ready_clip):
+    """The editor's history lists each revision's preset, range and hook without fetching every spec."""
+    base = ready_clip["spec"]
+    save(client, 1, edited(base))
+    revs = client.get("/clips/clp_test").json()["revisions"]
+    assert [r["revision"] for r in revs] == [2, 1]
+    seg = base["segments"][0]
+    hook = next((o["text"] for o in base["overlays"] if o["kind"] == "hook"), None)
+    assert revs[1]["summary"] == {"preset": base["preset"]["id"], "start_ms": seg["source_in_ms"],
+                                  "end_ms": seg["source_out_ms"], "length_ms": seg["source_out_ms"] - seg["source_in_ms"],
+                                  "hook_text": hook, "words": len(base["captions"]["words"])}
+    assert revs[0]["summary"]["end_ms"] == 3_500
+    assert revs[0]["summary"]["hook_text"] is None
+
+
 # --- rejected requests ----------------------------------------------------
 
 

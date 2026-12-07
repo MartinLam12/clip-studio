@@ -32,6 +32,7 @@ from app.models import Asset, Clip, ClipSpecRow, Generation, Job, Render, now_ms
 from app.schemas import ClipSpec
 
 SOURCE_KINDS = ("source", "section")
+HALF_FRAME_MS = 17  # same slack as the packager's coverage check (pipeline.HALF_FRAME_MS)
 RETRYABLE_STAGES = ("render", "export")
 
 
@@ -49,6 +50,22 @@ def _validation_message(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
+def video_range(asset: Asset | None) -> tuple[int, int] | None:
+    """VOD-time range of the file's video frames (probed at packaging), or None if not probed.
+
+    A section file starts 0-1.5 s after its offset (docs/SPEC.md "Seeking"),
+    so this is narrower than offset_ms .. offset_ms + duration.
+    """
+    if asset is None:
+        return None
+    try:
+        meta = json.loads(asset.metadata_json or "{}")
+        start, end = int(meta["video_start_ms"]), int(meta["video_end_ms"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return asset.offset_ms + start, asset.offset_ms + end
+
+
 def _check_assets(session: Session, clip: Clip, spec: ClipSpec) -> None:
     """The spec may only point at this clip's VOD video and a real font (422 otherwise)."""
     gen = session.get(Generation, clip.generation_id)
@@ -62,6 +79,14 @@ def _check_assets(session: Session, clip: Clip, spec: ClipSpec) -> None:
         raise EditError(422, "invalid_source", f"spec.source.asset_id: {src.asset_id!r} is {asset.state}")
     if asset.sha256 != src.sha256:
         raise EditError(422, "invalid_source", "spec.source.sha256: does not match the asset")
+    rng = video_range(asset)
+    if rng is not None:
+        lo, hi = rng
+        for i, seg in enumerate(spec.segments):
+            if seg.source_in_ms + HALF_FRAME_MS < lo or seg.source_out_ms > hi + HALF_FRAME_MS:
+                raise EditError(422, "outside_video",
+                                f"spec.segments[{i}]: {seg.source_in_ms}-{seg.source_out_ms} ms is outside the "
+                                f"video frames of the file ({lo}-{hi} ms)")
     if needs_font(spec):
         style = spec.captions.style
         font = session.get(Asset, style.font_asset_id)
@@ -192,6 +217,29 @@ def edit_failure(session: Session, clip: Clip) -> dict[str, Any] | None:
     return {"stage": "render", "code": job.error_code, "message": job.error_message}
 
 
+def spec_summary(spec: dict[str, Any]) -> dict[str, Any]:
+    """What the editor's history shows for one revision: preset, source range, hook and word count."""
+    segs = spec.get("segments") or []
+    return {
+        "preset": (spec.get("preset") or {}).get("id"),
+        "start_ms": segs[0]["source_in_ms"] if segs else None,
+        "end_ms": segs[-1]["source_out_ms"] if segs else None,
+        "length_ms": sum(s["source_out_ms"] - s["source_in_ms"] for s in segs),
+        "hook_text": next((o["text"] for o in spec.get("overlays") or [] if o.get("kind") == "hook"), None),
+        "words": len((spec.get("captions") or {}).get("words") or []),
+    }
+
+
+def revision_spec(session: Session, clip_id: str, revision: int) -> dict[str, Any]:
+    """GET /clips/{id}/specs/{revision}: one stored revision, for revert. Raises EditError 404."""
+    row = session.get(ClipSpecRow, (clip_id, revision))
+    if row is None:
+        if session.get(Clip, clip_id) is None:
+            raise EditError(404, "not_found", f"no clip {clip_id!r}")
+        raise EditError(404, "not_found", f"clip {clip_id} has no revision {revision}")
+    return {"clip_id": clip_id, "revision": revision, "spec": json.loads(row.spec_json)}
+
+
 def clip_json(session: Session, clip: Clip) -> dict[str, Any]:
     """GET /clips/{id}: the clip, its current spec, revision list and render history."""
     spec = None
@@ -204,6 +252,7 @@ def clip_json(session: Session, clip: Clip) -> dict[str, Any]:
     by_id = {r.id: (r, j) for r, j in renders}
     ready = by_id.get(clip.ready_render_id) if clip.ready_render_id else None
     cur = current_render(session, clip)
+    rng = video_range(session.get(Asset, spec["source"]["asset_id"])) if spec else None
     return {
         "id": clip.id,
         "generation_id": clip.generation_id,
@@ -212,10 +261,13 @@ def clip_json(session: Session, clip: Clip) -> dict[str, Any]:
         "warnings": json.loads(clip.warnings_json or "[]"),
         "layout": json.loads(clip.layout_json) if clip.layout_json else None,
         "spec": spec,
+        # Where the pinned file has video, in VOD time: the editor's trim limits.
+        "video_range": None if rng is None else {"start_ms": rng[0], "end_ms": rng[1]},
         "ready_render": None if ready is None else render_json(*ready),
         "current_render": None if cur is None else render_json(*cur),
         "edit_error": edit_failure(session, clip),
-        "revisions": [{"revision": r.revision, "content_hash": r.content_hash, "created_at": r.created_at}
+        "revisions": [{"revision": r.revision, "content_hash": r.content_hash, "created_at": r.created_at,
+                       "summary": spec_summary(json.loads(r.spec_json))}
                       for r in revisions],
         "renders": [render_json(r, j) for r, j in renders],
     }

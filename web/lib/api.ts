@@ -3,6 +3,7 @@
 // Types are hand-written to match backend/app/main.py and generations.py.
 
 import type { Rect } from "./rects";
+import type { ClipSpec, LayoutInfo, VideoRange } from "./specEdit";
 import type { Interval } from "./timestamps";
 
 export const API = "/api";
@@ -235,6 +236,67 @@ export function patchPost(id: string, fields: PostFields) {
     headers: JSON_HEADERS,
     body: JSON.stringify(fields),
   });
+}
+
+// --- editor (GET /clips/{id}, POST /clips/{id}/specs) ---------------------
+
+export type RenderInfo = {
+  id: string;
+  spec_revision: number;
+  kind: string;
+  status: "pending" | "running" | "ready" | "failed" | "cancelled";
+  job_id: number | null;
+  error: { job_id: number; status: string; code: string | null; message: string | null } | null;
+  url: string | null;
+  created_at: number;
+};
+
+export type RevisionSummary = {
+  preset: PresetId | null;
+  start_ms: number | null;
+  end_ms: number | null;
+  length_ms: number;
+  hook_text: string | null;
+  words: number;
+};
+
+export type ClipDetail = {
+  id: string;
+  generation_id: string;
+  status: ClipStatus;
+  current_revision: number | null;
+  warnings: (Warning | string)[];
+  /** The layout decision made at packaging: preset, reason and any face/gameplay boxes. */
+  layout: (NonNullable<LayoutInfo> & { preset?: string; reason?: string }) | null;
+  spec: ClipSpec | null;
+  /** VOD-time range of the pinned file's video frames, if probed: the trim limits. */
+  video_range: VideoRange;
+  ready_render: RenderInfo | null;
+  current_render: RenderInfo | null;
+  edit_error: { stage: string; code: string | null; message: string | null } | null;
+  revisions: { revision: number; content_hash: string; created_at: number; summary: RevisionSummary }[];
+  renders: RenderInfo[];
+};
+
+export function getClip(id: string) {
+  return call<ClipDetail>(`/clips/${encodeURIComponent(id)}`);
+}
+
+export function getClipRevision(id: string, revision: number) {
+  return call<{ clip_id: string; revision: number; spec: ClipSpec }>(`/clips/${encodeURIComponent(id)}/specs/${revision}`);
+}
+
+/** 409 `stale_revision` when `baseRevision` is no longer current; nothing is stored then. */
+export function saveClipSpec(id: string, baseRevision: number, spec: ClipSpec) {
+  return call<{ clip_id: string; revision: number; render_id: string; job_id: number }>(`/clips/${encodeURIComponent(id)}/specs`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ base_revision: baseRevision, spec }),
+  });
+}
+
+export function retryJob(jobId: number) {
+  return call<{ job_id: number; retry_of: number }>(`/jobs/${jobId}/retry`, { method: "POST" });
 }
 
 /** A backend-relative file URL (/renders/..., /exports/...) as a browser URL. */

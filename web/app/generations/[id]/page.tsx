@@ -194,23 +194,32 @@ function ClipCard({ clip, generationId }: { clip: ClipItem; generationId: string
             <li>Export failed: Download gives the rendered video without the post text.</li>
           </ul>
         )}
-        {download && (
+        {(download || clip.revision !== null) && (
           <div className="downloads">
-            <a className="btn" href={download} download data-testid="download">
-              Download
-            </a>
-            {exportReady && (
-              <a className="btn secondary" href={`${fileUrl(clip.export!.url!)}?file=metadata.txt`} download>
-                Post text
-              </a>
+            {download && (
+              <>
+                <a className="btn" href={download} download data-testid="download">
+                  Download
+                </a>
+                {exportReady && (
+                  <a className="btn secondary" href={`${fileUrl(clip.export!.url!)}?file=metadata.txt`} download>
+                    Post text
+                  </a>
+                )}
+                <Link
+                  className="btn secondary"
+                  href={`/posts?${new URLSearchParams({ clip: clip.id, generation: generationId })}`}
+                  data-testid="log-post"
+                >
+                  Log post
+                </Link>
+              </>
             )}
-            <Link
-              className="btn secondary"
-              href={`/posts?${new URLSearchParams({ clip: clip.id, generation: generationId })}`}
-              data-testid="log-post"
-            >
-              Log post
-            </Link>
+            {clip.revision !== null && (
+              <Link className="btn secondary" href={`/clips/${encodeURIComponent(clip.id)}`} data-testid="edit-clip">
+                Edit
+              </Link>
+            )}
           </div>
         )}
       </div>
