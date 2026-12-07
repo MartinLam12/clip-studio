@@ -1192,7 +1192,7 @@ Spec revision API. Commit d59de75.
     - `POST /jobs/{id}/retry` (render and export jobs) re-renders the same revision into a new render row. A render of a superseded revision gets 409. The revision check is the retry's first write.
     - Gallery (`GET /generations/{id}/clips`): `error` now also shows a failed edit's render error beside the still-playing old video. The web card already shows `error` whatever the status, so no web change was needed.
 - **Tests** (970 backend tests pass):
-  - `tests/integration/test_api_specs.py` (31):
+  - `tests/integration/test_api_specs.py` (30):
     - T39: stale base → 409 with no new spec, render or job rows, and the same edits save on the new base. A base ahead of current → 409. A save that commits between another request's checks and its write → 409 (injected race).
     - Old render served with Range while the new one is pending.
     - Supersede: pending → cancelled, running → cancel request, and no auto-retry after a transient failure.
