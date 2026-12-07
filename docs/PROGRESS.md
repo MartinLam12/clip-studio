@@ -937,3 +937,34 @@ You asked for this after watching the W2-A2 clips.
   - I looked at the 9 frames in `tmp/frames/polish_fx/`.
   - The W2-A2 Lacy clip was re-rendered with the new rules: `tmp/polish/clip/video.mp4`, frames in `tmp/frames/polish_clip/`. 22 lines, none spans a sentence end, none overlaps. Each line under 600 ms runs straight into the next line or into the clip end.
 - Not done: a smoke start of the API and worker was denied in this session, so the start commands were not run here.
+
+## W3-EVAL (first pass)
+
+Your verdicts from watching the clips, logged 2026-12-07. W3-EVAL stays unticked; it needs a held-out VOD.
+
+- Generation `gen_02e7f3b8f659288a`, auto mode, state `partial`.
+- VOD: Twitch 2949545691 (`vod_92b768cb5e9a3bfc`), 2:55:52.5 long (10,552,469 ms probed audio).
+- Clips are numbered by rank. Intervals are the selected (refined) interval in VOD time.
+
+| # | Interval (VOD time) | ms | Length | Score | Verdict |
+| ---: | --- | --- | ---: | ---: | --- |
+| 1 | 2:53:01.1–2:53:32.5 | 10,381,130–10,412,500 | 31.4 s | 2.79 | interesting |
+| 2 | 2:52:46.1–2:53:17.5 | 10,366,130–10,397,500 | 31.4 s | 2.69 | interesting |
+| 3 | 2:45:41.8–2:46:13.0 | 9,941,770–9,973,040 | 31.3 s | 2.64 | interesting |
+| 4 | 2:52:36.5–2:52:56.9 | 10,356,450–10,376,860 | 20.4 s | 2.44 | interesting |
+| 5 | 2:52:12.5–2:52:45.6 | 10,332,500–10,365,580 | 33.1 s | 2.39 | no: Lacy ending the stream |
+| 6 | 0:03:22.6–0:03:42.8 | 202,630–222,780 | 20.1 s | 2.36 | no: him reacting to small donations |
+| 7 | 2:05:16.6–2:05:41.9 | 7,516,650–7,541,920 | 25.3 s | 2.32 | interesting |
+| 8 | 2:34:21.3–2:34:52.3 | 9,261,270–9,292,320 | 31.1 s | 2.31 | no: Lacy ending the stream |
+| 9 | 2:32:47.5–2:33:18.5 | 9,167,450–9,198,540 | 31.1 s | 2.22 | interesting |
+| 10 | 1:39:12.9–1:39:43.0 | 5,952,890–5,983,020 | 30.1 s | 1.80 | interesting |
+| 11 | 0:24:01.2–0:24:28.1 | 1,441,150–1,468,120 | 27.0 s | 1.78 | interesting |
+| 12 | 2:55:32.5–2:55:52.5 | 10,532,469–10,552,469 | 20.0 s | 1.75 | failed at the VOD end |
+
+**Precision: 8/12** (clips 1–4, 7, 9–11).
+
+- #12 failed in packaging with `section_short`. The VOD's video stops 387 ms before its audio (video end 10,552,082 ms). This is fixed in commit 4f54b58: such a clip now ends where the video does, with an `end_clamped` warning. #12 has not been retried.
+
+My observations (not your verdicts):
+- **Overlap.** Clips 1, 2, 4 and 5 all fall in 2:52:12–2:53:32. #1 and #2 share 16.4 s, and their peaks are 15 s apart. The deduplication let near-duplicates through. Worth a look before the held-out run.
+- **The planned W4-X1 rule would remove three of your keepers.** "No candidates starting in the final 5 min" means nothing after 2:50:52.5. On this VOD that drops #1, #2 and #4 (interesting), #5 (outro) and #12, and it keeps #8 (outro, 21 min before the end). The outro window may need to be shorter than 5 min, or found from the stream's content rather than a fixed time.
