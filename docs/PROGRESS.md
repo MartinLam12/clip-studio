@@ -1499,3 +1499,5 @@ Editor page `/clips/[id]`. The previous run committed most of it (a638526) befor
 - **Uncertain.**
   - The Playwright test reads `../tmp/e2e/data` and signals processes, so it only works with the local e2e backend from `playwright.config.ts`. That is the only way the suite runs.
   - The Playwright test reads the ffmpeg command with `ps`. That works on macOS and Linux.
+
+ALL_BLOCKED: 2026-12-07, backend 1092 passed; every task not tagged [needs-human] is done. Left: W2-P2 (confirm Lacy profile rectangles), W2-G (real manual generation on a Lacy VOD), W3-EVAL (compare auto picks with Week 2 picks). None of these can be faked.
